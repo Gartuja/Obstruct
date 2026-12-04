@@ -1,0 +1,32 @@
+[package]
+name = "obstruct-setup"
+version = "0.2.0"
+edition = "2024"
+build = "build.rs"
+description = "Instalador oficial do navegador Obstruct"
+
+[dependencies]
+dirs = "7.0.0"
+flate2 = "1.1.11"
+rfd = { version = "0.17.2", default-features = false }
+windows-core = "0.62.2"
+winreg = "0.56.0"
+
+[dependencies.windows]
+version = "0.62.2"
+features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+]
+
+[build-dependencies]
+flate2 = "1.1.11"
+tauri-winres = "0.3.7"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

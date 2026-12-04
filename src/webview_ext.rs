@@ -1,0 +1,814 @@
+use crate::security::{self, CookiePolicy, ResourceEvalConfig, ShieldMode};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, RwLock};
+use tao::event_loop::EventLoopProxy;
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    FaviconChangedEventHandler, HistoryChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
+    NavigationCompletedEventHandler, ServerCertificateErrorDetectedEventHandler,
+    TrySuspendCompletedHandler, WebResourceRequestedEventHandler, take_pwstr,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::core::{BOOL, HSTRING, Interface, PWSTR, w};
+use wry::WebViewExtWindows;
+
+#[derive(Debug, Clone)]
+pub struct ShieldPolicy {
+    pub shield_mode: ShieldMode,
+    pub block_scripts: bool,
+    pub block_fingerprinting: bool,
+    pub block_lang_fingerprint: bool,
+    pub send_dnt: bool,
+    pub cookie_policy: CookiePolicy,
+    pub filter_br: bool,
+    pub filter_cmp: bool,
+    pub filter_malware: bool,
+    pub allow_fb_embeds: bool,
+    pub allow_x_embeds: bool,
+    pub allow_linkedin_embeds: bool,
+    pub custom_blocked_domains: Vec<String>,
+    pub preferred_languages: Vec<String>,
+    pub focus_highlight: bool,
+    pub caret_browsing: bool,
+    pub swipe_navigation: bool,
+    pub autofill_enabled: bool,
+    pub autofill_in_private: bool,
+    pub block_external_uri: bool,
+    pub paused_hosts: HashSet<String>,
+    pub site_script_blocks: HashSet<String>,
+    pub script_ids: Arc<Mutex<HashMap<u64, String>>>,
+}
+
+impl Default for ShieldPolicy {
+    fn default() -> Self {
+        Self {
+            shield_mode: ShieldMode::Aggressive,
+            block_scripts: false,
+            block_fingerprinting: true,
+            block_lang_fingerprint: true,
+            send_dnt: true,
+            cookie_policy: CookiePolicy::BlockThirdParty,
+            filter_br: true,
+            filter_cmp: true,
+            filter_malware: true,
+            allow_fb_embeds: false,
+            allow_x_embeds: false,
+            allow_linkedin_embeds: false,
+            custom_blocked_domains: Vec::new(),
+            preferred_languages: vec!["pt-BR".into(), "pt".into(), "en-US".into(), "en".into()],
+            focus_highlight: false,
+            caret_browsing: false,
+            swipe_navigation: true,
+            autofill_enabled: false,
+            autofill_in_private: false,
+            block_external_uri: true,
+            paused_hosts: HashSet::new(),
+            site_script_blocks: HashSet::new(),
+            script_ids: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ShortcutAction {
+    NewTab,
+    NewPrivateTab,
+    NewTorTab,
+    CloseTab,
+    FocusOmnibox,
+    NextTab,
+    PrevTab,
+    Reload,
+    GoBack,
+    GoForward,
+    ToggleBookmark,
+    OpenHistory,
+    OpenDownloads,
+    OpenSettings,
+    ToggleFullscreen,
+    ToggleDevtools,
+    HibernateInactive,
+    ToggleCaretBrowsing,
+}
+
+#[derive(Debug, Clone)]
+pub enum BrowserEvent {
+    IpcChrome(String),
+    IpcInternal(String),
+    TitleChanged {
+        tab_id: u64,
+        title: String,
+    },
+    PageLoadStarted {
+        tab_id: u64,
+        url: String,
+    },
+    PageLoadFinished {
+        tab_id: u64,
+        url: String,
+    },
+    HistoryChanged {
+        tab_id: u64,
+        url: String,
+        can_back: bool,
+        can_forward: bool,
+    },
+    FaviconChanged {
+        tab_id: u64,
+        favicon_url: String,
+    },
+    ResourceBlocked {
+        tab_id: u64,
+        domain: String,
+    },
+    CertificateBlocked {
+        tab_id: u64,
+        url: String,
+    },
+    NavigationFailed {
+        tab_id: u64,
+        url: String,
+    },
+    NavigationRedirect {
+        tab_id: u64,
+        target_url: String,
+        upgraded_from_http: bool,
+        punycode_warning: bool,
+    },
+    NavigationUpgradedHttps {
+        tab_id: u64,
+        punycode_warning: bool,
+    },
+    ExternalSchemeBlocked {
+        uri: String,
+    },
+    NewTabRequested {
+        url: String,
+        is_private: bool,
+        is_tor: bool,
+    },
+    PopupBlocked {
+        tab_id: u64,
+        url: String,
+    },
+    PermissionRequested {
+        tab_id: u64,
+        kind: wry::PermissionKind,
+        url: String,
+    },
+    DownloadStarted {
+        id: u64,
+        tab_id: u64,
+        url: String,
+        filename: String,
+        path: String,
+        is_dangerous: bool,
+    },
+    DownloadCompleted {
+        id: u64,
+        success: bool,
+        path: Option<String>,
+    },
+    SecurityNavigationBlocked {
+        tab_id: u64,
+        target_url: String,
+        reason_code: String,
+        title: String,
+        detail: String,
+        allow_override: bool,
+    },
+    Shortcut(ShortcutAction),
+    SpeedTestUpdated(crate::speedtest::SpeedTestState),
+    ChromeLoaded,
+    InternalLoaded,
+    Tick,
+}
+
+pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> String {
+    let anti_fp = policy.block_fingerprinting;
+    let lang_fp = policy.block_lang_fingerprint;
+    let send_dnt = policy.send_dnt;
+    let block_all_cookies = policy.cookie_policy == CookiePolicy::BlockAll;
+    let cosmetic = policy.shield_mode == ShieldMode::Aggressive;
+    let focus_ring = policy.focus_highlight;
+    let caret = policy.caret_browsing;
+    let langs_json = if lang_fp {
+        "[\"en-US\",\"en\"]".to_string()
+    } else if policy.preferred_languages.is_empty() {
+        "[\"pt-BR\",\"pt\"]".to_string()
+    } else {
+        serde_json::to_string(&policy.preferred_languages).unwrap_or_else(|_| "[\"pt-BR\"]".into())
+    };
+    let primary_lang = if lang_fp {
+        "en-US".to_string()
+    } else {
+        policy
+            .preferred_languages
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "pt-BR".into())
+    };
+    let session_seed = if is_private { 3 } else { 1 };
+
+    format!(
+        r#"(function() {{
+  try {{
+    const FLAGS = {{
+      antiFp: {anti_fp},
+      langFp: {lang_fp},
+      sendDnt: {send_dnt},
+      blockAllCookies: {block_all_cookies},
+      cosmetic: {cosmetic},
+      focusRing: {focus_ring},
+      caret: {caret},
+      seed: {session_seed}
+    }};
+
+    if (FLAGS.sendDnt) {{
+      try {{
+        Object.defineProperty(Navigator.prototype, 'doNotTrack', {{ get: () => '1', configurable: true }});
+        Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', {{ get: () => true, configurable: true }});
+      }} catch (_) {{}}
+    }}
+
+    if (FLAGS.langFp) {{
+      try {{
+        Object.defineProperty(Navigator.prototype, 'language', {{ get: () => '{primary_lang}', configurable: true }});
+        Object.defineProperty(Navigator.prototype, 'languages', {{ get: () => Object.freeze({langs_json}), configurable: true }});
+      }} catch (_) {{}}
+    }}
+
+    if (FLAGS.blockAllCookies) {{
+      try {{
+        Object.defineProperty(Document.prototype, 'cookie', {{
+          get: () => '',
+          set: () => true,
+          configurable: true
+        }});
+      }} catch (_) {{}}
+    }}
+
+    if (FLAGS.antiFp) {{
+      try {{
+        const origConc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency');
+        Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', {{
+          get: () => Math.min((origConc && origConc.get ? origConc.get.call(navigator) : 4), 4),
+          configurable: true
+        }});
+        if ('deviceMemory' in navigator) {{
+          Object.defineProperty(Navigator.prototype, 'deviceMemory', {{ get: () => 8, configurable: true }});
+        }}
+        if ('getBattery' in navigator) {{
+          Navigator.prototype.getBattery = () => Promise.reject(new DOMException('Blocked by Obstruct', 'NotAllowedError'));
+        }}
+        const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+        CanvasRenderingContext2D.prototype.getImageData = function(sx, sy, sw, sh) {{
+          const img = origGetImageData.apply(this, arguments);
+          if (img && img.data && img.data.length > 4) {{
+            img.data[0] = img.data[0] ^ FLAGS.seed;
+          }}
+          return img;
+        }};
+        const origToDataUrl = HTMLCanvasElement.prototype.toDataURL;
+        HTMLCanvasElement.prototype.toDataURL = function() {{
+          try {{
+            const ctx = this.getContext('2d');
+            if (ctx && this.width > 0 && this.height > 0) {{
+              const p = origGetImageData.call(ctx, 0, 0, 1, 1);
+              p.data[0] = p.data[0] ^ FLAGS.seed;
+              ctx.putImageData(p, 0, 0);
+            }}
+          }} catch (_) {{}}
+          return origToDataUrl.apply(this, arguments);
+        }};
+        if (window.WebGLRenderingContext) {{
+          const origGetParam = WebGLRenderingContext.prototype.getParameter;
+          WebGLRenderingContext.prototype.getParameter = function(p) {{
+            if (p === 37445) return 'Obstruct Generic GPU';
+            if (p === 37446) return 'Obstruct Angle Graphics';
+            return origGetParam.apply(this, arguments);
+          }};
+        }}
+      }} catch (_) {{}}
+    }}
+
+    const applyDomStyles = () => {{
+      const root = document.head || document.documentElement;
+      if (!root) return;
+      if (FLAGS.cosmetic && !document.getElementById('obstruct-cosmetic')) {{
+        const st = document.createElement('style');
+        st.id = 'obstruct-cosmetic';
+        st.textContent = 'ins.adsbygoogle, .adsbygoogle, [id^="google_ads_iframe"], .taboola-widget, .outbrain-widget, .OUTBRAIN, [data-ad-slot] {{ display: none !important; }}';
+        root.appendChild(st);
+      }}
+      if (FLAGS.focusRing && !document.getElementById('obstruct-focus')) {{
+        const st = document.createElement('style');
+        st.id = 'obstruct-focus';
+        st.textContent = ':focus-visible {{ outline: 2.5px solid #10b981 !important; outline-offset: 2px !important; box-shadow: 0 0 0 4px rgba(16,185,129,0.22) !important; }}';
+        root.appendChild(st);
+      }}
+      if (FLAGS.caret && document.body) {{
+        document.body.setAttribute('data-obstruct-caret', '1');
+      }}
+    }};
+
+    if (document.readyState === 'loading') {{
+      document.addEventListener('DOMContentLoaded', applyDomStyles, {{ once: true }});
+    }} else {{
+      applyDomStyles();
+    }}
+  }} catch (_) {{}}
+}})();"#
+    )
+}
+
+pub fn format_accept_language(policy: &ShieldPolicy) -> String {
+    if policy.block_lang_fingerprint {
+        return "en-US,en;q=0.9".to_string();
+    }
+    if policy.preferred_languages.is_empty() {
+        return "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7".to_string();
+    }
+    let mut parts = Vec::with_capacity(policy.preferred_languages.len());
+    for (idx, lang) in policy.preferred_languages.iter().enumerate() {
+        if idx == 0 {
+            parts.push(lang.clone());
+        } else {
+            let q = (10usize.saturating_sub(idx)).max(1) as f32 / 10.0;
+            parts.push(format!("{lang};q={q:.1}"));
+        }
+    }
+    parts.join(",")
+}
+
+pub fn suspend_webview(webview: &wry::WebView) {
+    let icore = webview.webview();
+    unsafe {
+        if let Ok(wv3) = icore.cast::<ICoreWebView2_3>() {
+            let mut suspended = BOOL::default();
+            if wv3.IsSuspended(&mut suspended).is_ok() && !suspended.as_bool() {
+                let _ = wv3.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| {
+                    Ok(())
+                })));
+            }
+        }
+    }
+}
+
+pub fn resume_webview(webview: &wry::WebView) {
+    let icore = webview.webview();
+    unsafe {
+        if let Ok(wv3) = icore.cast::<ICoreWebView2_3>() {
+            let mut suspended = BOOL::default();
+            if wv3.IsSuspended(&mut suspended).is_ok() && suspended.as_bool() {
+                let _ = wv3.Resume();
+            }
+        }
+    }
+}
+
+pub fn configure_shell_webview(webview: &wry::WebView, proxy: EventLoopProxy<BrowserEvent>) {
+    let controller = webview.controller();
+    attach_shortcuts(&controller, proxy);
+    let icore = webview.webview();
+    unsafe {
+        if let Ok(settings) = icore.Settings() {
+            let _ = settings.SetIsStatusBarEnabled(false);
+            if let Ok(s4) = settings.cast::<ICoreWebView2Settings4>() {
+                let _ = s4.SetIsPasswordAutosaveEnabled(false);
+                let _ = s4.SetIsGeneralAutofillEnabled(false);
+            }
+        }
+    }
+}
+
+pub fn refresh_tab_init_script(
+    tab_id: u64,
+    webview: &wry::WebView,
+    policy: &ShieldPolicy,
+    is_private: bool,
+) {
+    let icore = webview.webview();
+    if let Ok(mut map) = policy.script_ids.lock() {
+        if let Some(old_id) = map.remove(&tab_id) {
+            unsafe {
+                let _ = icore.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old_id));
+            }
+        }
+    }
+    let init_js = HSTRING::from(build_protection_init_script(policy, is_private));
+    let ids_arc = policy.script_ids.clone();
+    unsafe {
+        let _ = icore.AddScriptToExecuteOnDocumentCreated(
+            &init_js,
+            &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+                move |hr, id| {
+                    if hr.is_ok() && !id.is_empty() {
+                        if let Ok(mut map) = ids_arc.lock() {
+                            map.insert(tab_id, id);
+                        }
+                    }
+                    Ok(())
+                },
+            )),
+        );
+    }
+}
+
+pub fn apply_dynamic_settings_to_tab(
+    tab_id: u64,
+    webview: &wry::WebView,
+    policy: &ShieldPolicy,
+    is_private: bool,
+) {
+    let icore = webview.webview();
+    unsafe {
+        if let Ok(settings) = icore.Settings() {
+            let allow_autofill = if is_private {
+                policy.autofill_enabled && policy.autofill_in_private
+            } else {
+                policy.autofill_enabled
+            };
+            if let Ok(s4) = settings.cast::<ICoreWebView2Settings4>() {
+                let _ = s4.SetIsPasswordAutosaveEnabled(allow_autofill);
+                let _ = s4.SetIsGeneralAutofillEnabled(allow_autofill);
+            }
+            if let Ok(s6) = settings.cast::<ICoreWebView2Settings6>() {
+                let _ = s6.SetIsSwipeNavigationEnabled(policy.swipe_navigation);
+            }
+        }
+    }
+    refresh_tab_init_script(tab_id, webview, policy, is_private);
+}
+
+pub fn configure_tab_webview(
+    tab_id: u64,
+    is_private: bool,
+    webview: &wry::WebView,
+    policy: Arc<RwLock<ShieldPolicy>>,
+    proxy: EventLoopProxy<BrowserEvent>,
+) {
+    let icore = webview.webview();
+    let controller = webview.controller();
+    let env = webview.environment();
+
+    attach_shortcuts(&controller, proxy.clone());
+
+    let policy_snap = policy.read().map(|p| p.clone()).unwrap_or_default();
+    apply_dynamic_settings_to_tab(tab_id, webview, &policy_snap, is_private);
+
+    unsafe {
+        if let Ok(settings) = icore.Settings() {
+            let _ = settings.SetIsStatusBarEnabled(false);
+            let _ = settings.SetIsBuiltInErrorPageEnabled(true);
+        }
+
+        // Strict tracking prevention on WebView2 profile
+        if let Ok(wv13) = icore.cast::<ICoreWebView2_13>() {
+            if let Ok(profile) = wv13.Profile() {
+                if let Ok(p3) = profile.cast::<ICoreWebView2Profile3>() {
+                    let _ = p3.SetPreferredTrackingPreventionLevel(
+                        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
+                    );
+                }
+                if let Ok(p6) = profile.cast::<ICoreWebView2Profile6>() {
+                    let allow_autofill = if is_private {
+                        policy_snap.autofill_enabled && policy_snap.autofill_in_private
+                    } else {
+                        policy_snap.autofill_enabled
+                    };
+                    let _ = p6.SetIsPasswordAutosaveEnabled(allow_autofill);
+                    let _ = p6.SetIsGeneralAutofillEnabled(allow_autofill);
+                }
+            }
+        }
+
+        // Network-level blocker + DNT + Accept-Language + Cookie + Script blocking
+        let filter_ok = if let Ok(wv22) = icore.cast::<ICoreWebView2_22>() {
+            wv22.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                w!("*"),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            )
+            .is_ok()
+        } else {
+            icore
+                .AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
+                .is_ok()
+        };
+
+        if filter_ok {
+            let mut token = 0i64;
+            let proxy_res = proxy.clone();
+            let env_res = env.clone();
+            let policy_res = policy.clone();
+            let _ = icore.add_WebResourceRequested(
+                &WebResourceRequestedEventHandler::create(Box::new(move |wv, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let Ok(req) = args.Request() else {
+                        return Ok(());
+                    };
+                    let mut uri_ptr = PWSTR::null();
+                    if req.Uri(&mut uri_ptr).is_err() {
+                        return Ok(());
+                    }
+                    let req_uri = take_pwstr(uri_ptr);
+
+                    let top_host = wv.as_ref().and_then(|w| {
+                        let mut src_ptr = PWSTR::null();
+                        w.Source(&mut src_ptr).ok()?;
+                        let src = take_pwstr(src_ptr);
+                        security::extract_host(&src)
+                    });
+
+                    let snap = policy_res.read().map(|g| g.clone()).unwrap_or_default();
+                    let site_paused = top_host
+                        .as_deref()
+                        .map(|h| snap.paused_hosts.contains(h))
+                        .unwrap_or(false);
+                    let site_block_scripts = snap.block_scripts
+                        || top_host
+                            .as_deref()
+                            .map(|h| snap.site_script_blocks.contains(h))
+                            .unwrap_or(false);
+
+                    // Script blocking when active
+                    if site_block_scripts && !site_paused {
+                        let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+                        if args.ResourceContext(&mut ctx).is_ok()
+                            && ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT
+                        {
+                            if let Ok(resp) = env_res.CreateWebResourceResponse(
+                                None,
+                                403,
+                                w!("Script Blocked by Obstruct"),
+                                w!("Content-Type: application/javascript"),
+                            ) {
+                                let _ = args.SetResponse(&resp);
+                            }
+                            let host_lbl = security::extract_host(&req_uri)
+                                .unwrap_or_else(|| "script".into());
+                            let _ = proxy_res.send_event(BrowserEvent::ResourceBlocked {
+                                tab_id,
+                                domain: format!("{host_lbl} (script)"),
+                            });
+                            return Ok(());
+                        }
+                    }
+
+                    let eval_cfg = ResourceEvalConfig {
+                        shield_mode: snap.shield_mode,
+                        site_paused,
+                        filter_br: snap.filter_br,
+                        filter_cmp: snap.filter_cmp,
+                        filter_malware: snap.filter_malware,
+                        allow_fb_embeds: snap.allow_fb_embeds,
+                        allow_x_embeds: snap.allow_x_embeds,
+                        allow_linkedin_embeds: snap.allow_linkedin_embeds,
+                        custom_domains: &snap.custom_blocked_domains,
+                    };
+
+                    if let Some(blocked_domain) =
+                        security::should_block_resource(&req_uri, top_host.as_deref(), &eval_cfg)
+                    {
+                        if let Ok(resp) = env_res.CreateWebResourceResponse(
+                            None,
+                            403,
+                            w!("Blocked by Obstruct"),
+                            w!("Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *"),
+                        ) {
+                            let _ = args.SetResponse(&resp);
+                        }
+                        let _ = proxy_res.send_event(BrowserEvent::ResourceBlocked {
+                            tab_id,
+                            domain: blocked_domain,
+                        });
+                        return Ok(());
+                    }
+
+                    // Apply DNT, Accept-Language, and Cookie stripping headers
+                    if let Ok(headers) = req.Headers() {
+                        if snap.send_dnt {
+                            let _ = headers.SetHeader(w!("DNT"), w!("1"));
+                            let _ = headers.SetHeader(w!("Sec-GPC"), w!("1"));
+                        }
+                        let accept_lang = HSTRING::from(format_accept_language(&snap));
+                        let _ = headers.SetHeader(w!("Accept-Language"), &accept_lang);
+
+                        if !site_paused {
+                            let req_host = security::extract_host(&req_uri);
+                            let is_third = match (req_host.as_deref(), top_host.as_deref()) {
+                                (Some(rh), Some(th)) => !security::is_same_site(rh, th),
+                                _ => false,
+                            };
+                            if snap.cookie_policy == CookiePolicy::BlockAll
+                                || (snap.cookie_policy == CookiePolicy::BlockThirdParty
+                                    && is_third)
+                            {
+                                let _ = headers.RemoveHeader(w!("Cookie"));
+                            }
+                        }
+                    }
+
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+
+        // Strict TLS Certificate validation
+        if let Ok(wv14) = icore.cast::<ICoreWebView2_14>() {
+            let mut token = 0i64;
+            let proxy_cert = proxy.clone();
+            let _ = wv14.add_ServerCertificateErrorDetected(
+                &ServerCertificateErrorDetectedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let _ = args.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_CANCEL);
+                    let mut uri_ptr = PWSTR::null();
+                    let url = if args.RequestUri(&mut uri_ptr).is_ok() {
+                        take_pwstr(uri_ptr)
+                    } else {
+                        String::new()
+                    };
+                    let _ = proxy_cert.send_event(BrowserEvent::CertificateBlocked { tab_id, url });
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+
+        // Block silent external URI scheme launches
+        if let Ok(wv18) = icore.cast::<ICoreWebView2_18>() {
+            let mut token = 0i64;
+            let proxy_ext = proxy.clone();
+            let policy_ext = policy.clone();
+            let _ = wv18.add_LaunchingExternalUriScheme(
+                &LaunchingExternalUriSchemeEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let block = policy_ext
+                        .read()
+                        .map(|p| p.block_external_uri)
+                        .unwrap_or(true);
+                    if block {
+                        let _ = args.SetCancel(true);
+                        let mut uri_ptr = PWSTR::null();
+                        let uri = if args.Uri(&mut uri_ptr).is_ok() {
+                            take_pwstr(uri_ptr)
+                        } else {
+                            String::new()
+                        };
+                        let _ = proxy_ext.send_event(BrowserEvent::ExternalSchemeBlocked { uri });
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+
+        // HistoryChanged keeps SPA URLs & navigation buttons synced
+        {
+            let mut token = 0i64;
+            let proxy_hist = proxy.clone();
+            let _ = icore.add_HistoryChanged(
+                &HistoryChangedEventHandler::create(Box::new(move |wv, _| {
+                    let Some(wv) = wv else { return Ok(()) };
+                    let mut src_ptr = PWSTR::null();
+                    let url = if wv.Source(&mut src_ptr).is_ok() {
+                        take_pwstr(src_ptr)
+                    } else {
+                        String::new()
+                    };
+                    let mut can_back = BOOL::default();
+                    let mut can_forward = BOOL::default();
+                    let _ = wv.CanGoBack(&mut can_back);
+                    let _ = wv.CanGoForward(&mut can_forward);
+                    let _ = proxy_hist.send_event(BrowserEvent::HistoryChanged {
+                        tab_id,
+                        url,
+                        can_back: can_back.as_bool(),
+                        can_forward: can_forward.as_bool(),
+                    });
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+
+        // FaviconChanged
+        if let Ok(wv15) = icore.cast::<ICoreWebView2_15>() {
+            let mut token = 0i64;
+            let proxy_fav = proxy.clone();
+            let _ = wv15.add_FaviconChanged(
+                &FaviconChangedEventHandler::create(Box::new(move |wv, _| {
+                    let Some(wv) = wv else { return Ok(()) };
+                    if let Ok(wv15_inner) = wv.cast::<ICoreWebView2_15>() {
+                        let mut fav_ptr = PWSTR::null();
+                        if wv15_inner.FaviconUri(&mut fav_ptr).is_ok() {
+                            let favicon_url = take_pwstr(fav_ptr);
+                            let _ = proxy_fav.send_event(BrowserEvent::FaviconChanged {
+                                tab_id,
+                                favicon_url,
+                            });
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+
+        // NavigationCompleted failure detection (HTTPS upgrade fallback)
+        {
+            let mut token = 0i64;
+            let proxy_nav = proxy.clone();
+            let _ = icore.add_NavigationCompleted(
+                &NavigationCompletedEventHandler::create(Box::new(move |wv, args| {
+                    let (Some(wv), Some(args)) = (wv, args) else {
+                        return Ok(());
+                    };
+                    let mut ok = BOOL::default();
+                    if args.IsSuccess(&mut ok).is_ok() && !ok.as_bool() {
+                        let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                        let _ = args.WebErrorStatus(&mut status);
+                        if status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+                            && status != COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+                        {
+                            let mut src_ptr = PWSTR::null();
+                            let url = if wv.Source(&mut src_ptr).is_ok() {
+                                take_pwstr(src_ptr)
+                            } else {
+                                String::new()
+                            };
+                            let _ = proxy_nav
+                                .send_event(BrowserEvent::NavigationFailed { tab_id, url });
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+    }
+}
+
+fn attach_shortcuts(controller: &ICoreWebView2Controller, proxy: EventLoopProxy<BrowserEvent>) {
+    unsafe {
+        let mut token = 0i64;
+        let _ = controller.add_AcceleratorKeyPressed(
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                if args.KeyEventKind(&mut kind).is_err() {
+                    return Ok(());
+                }
+                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                    && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                {
+                    return Ok(());
+                }
+
+                let mut vk = 0u32;
+                if args.VirtualKey(&mut vk).is_err() {
+                    return Ok(());
+                }
+
+                let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                let alt = GetKeyState(VK_MENU.0 as i32) < 0;
+
+                let action = match (ctrl, shift, alt, vk) {
+                    (true, false, false, 0x54) => Some(ShortcutAction::NewTab), // Ctrl+T
+                    (true, true, false, 0x4E) => Some(ShortcutAction::NewPrivateTab), // Ctrl+Shift+N
+                    (true, true, false, 0x4F) => Some(ShortcutAction::NewTorTab), // Ctrl+Shift+O (Tor)
+                    (true, false, false, 0x57) => Some(ShortcutAction::CloseTab), // Ctrl+W
+                    (true, false, false, 0x4C) => Some(ShortcutAction::FocusOmnibox), // Ctrl+L
+                    (false, false, true, 0x44) => Some(ShortcutAction::FocusOmnibox), // Alt+D
+                    (true, false, false, 0x09) => Some(ShortcutAction::NextTab), // Ctrl+Tab
+                    (true, true, false, 0x09) => Some(ShortcutAction::PrevTab),  // Ctrl+Shift+Tab
+                    (true, false, false, 0x52) => Some(ShortcutAction::Reload),  // Ctrl+R
+                    (false, false, false, 0x74) => Some(ShortcutAction::Reload), // F5
+                    (false, false, true, 0x25) => Some(ShortcutAction::GoBack),  // Alt+Left
+                    (false, false, true, 0x27) => Some(ShortcutAction::GoForward), // Alt+Right
+                    (true, false, false, 0x44) => Some(ShortcutAction::ToggleBookmark), // Ctrl+D
+                    (true, false, false, 0x48) => Some(ShortcutAction::OpenHistory), // Ctrl+H
+                    (true, false, false, 0x4A) => Some(ShortcutAction::OpenDownloads), // Ctrl+J
+                    (true, false, false, 0xBC) => Some(ShortcutAction::OpenSettings), // Ctrl+,
+                    (true, true, false, 0x45) => Some(ShortcutAction::HibernateInactive), // Ctrl+Shift+E
+                    (false, false, false, 0x76) => Some(ShortcutAction::ToggleCaretBrowsing), // F7
+                    (false, false, false, 0x7A) => Some(ShortcutAction::ToggleFullscreen), // F11
+                    (false, false, false, 0x7B) => Some(ShortcutAction::ToggleDevtools), // F12
+                    _ => None,
+                };
+
+                if let Some(act) = action {
+                    let _ = args.SetHandled(true);
+                    let _ = proxy.send_event(BrowserEvent::Shortcut(act));
+                }
+
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}

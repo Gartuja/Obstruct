@@ -1,0 +1,8 @@
+/target/
+/installer/target/
+/Data/
+/Obstruct.exe
+/WebView2Loader.dll
+/dist/portable-stage/
+*.pdb
+*.log

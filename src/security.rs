@@ -1,0 +1,930 @@
+use std::collections::HashSet;
+use std::net::{SocketAddr, TcpStream};
+use std::sync::LazyLock;
+use std::time::Duration;
+use url::Url;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchEngine {
+    DuckDuckGo,
+    Startpage,
+    Brave,
+    Qwant,
+    Google,
+}
+
+impl SearchEngine {
+    pub fn search_url(self, query: &str) -> String {
+        let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+        match self {
+            SearchEngine::DuckDuckGo => format!("https://duckduckgo.com/?q={encoded}"),
+            SearchEngine::Startpage => format!("https://www.startpage.com/do/search?q={encoded}"),
+            SearchEngine::Brave => format!("https://search.brave.com/search?q={encoded}"),
+            SearchEngine::Qwant => format!("https://www.qwant.com/?q={encoded}"),
+            SearchEngine::Google => format!("https://www.google.com/search?q={encoded}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShieldMode {
+    Off,
+    Standard,
+    Aggressive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CookiePolicy {
+    AllowAll,
+    BlockThirdParty,
+    BlockAll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebRtcPolicy {
+    Default,
+    DefaultPublicInterfaceOnly,
+    DisableNonProxiedUdp,
+}
+
+impl WebRtcPolicy {
+    pub fn flag_value(self) -> &'static str {
+        match self {
+            WebRtcPolicy::Default => "default",
+            WebRtcPolicy::DefaultPublicInterfaceOnly => "default_public_interface_only",
+            WebRtcPolicy::DisableNonProxiedUdp => "disable_non_proxied_udp",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryRetention {
+    Never,
+    Days7,
+    Days30,
+    ThreeMonths,
+    Always,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityLevel {
+    Internal,
+    Private,
+    Secure,
+    Warning,
+    Danger,
+}
+
+#[derive(Debug, Clone)]
+pub enum NavigationDecision {
+    Internal(String),
+    Allow {
+        url: String,
+        upgraded_from_http: bool,
+        punycode_warning: bool,
+    },
+    BlockWithWarning {
+        target_url: String,
+        reason_code: &'static str,
+        title: String,
+        detail: String,
+        allow_override: bool,
+    },
+}
+
+static BLOCKED_TRACKER_DOMAINS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    HashSet::from([
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "google-analytics.com",
+        "googletagmanager.com",
+        "googletagservices.com",
+        "adservice.google.com",
+        "pagead2.googlesyndication.com",
+        "analytics.google.com",
+        "fundingchoicesmessages.google.com",
+        "pixel.facebook.com",
+        "an.facebook.com",
+        "bat.bing.com",
+        "c.bing.com",
+        "clarity.ms",
+        "vortex.data.microsoft.com",
+        "watson.telemetry.microsoft.com",
+        "events.data.microsoft.com",
+        "settings-win.data.microsoft.com",
+        "browser.events.data.msn.com",
+        "ads.linkedin.com",
+        "px.ads.linkedin.com",
+        "ads-twitter.com",
+        "analytics.twitter.com",
+        "ads-api.twitter.com",
+        "analytics.tiktok.com",
+        "ads.tiktok.com",
+        "business-api.tiktok.com",
+        "ct.pinterest.com",
+        "log.pinterest.com",
+        "tr.snapchat.com",
+        "sc-static.net",
+        "alb.reddit.com",
+        "events.redditmedia.com",
+        "criteo.com",
+        "criteo.net",
+        "taboola.com",
+        "outbrain.com",
+        "pubmatic.com",
+        "rubiconproject.com",
+        "openx.net",
+        "adnxs.com",
+        "adsrvr.org",
+        "casalemedia.com",
+        "indexexchange.com",
+        "bidswitch.net",
+        "smartadserver.com",
+        "spotxchange.com",
+        "teads.tv",
+        "sharethrough.com",
+        "revcontent.com",
+        "mgid.com",
+        "yieldmo.com",
+        "sovrn.com",
+        "lijit.com",
+        "mediavine.com",
+        "adthrive.com",
+        "ezoic.net",
+        "amazon-adsystem.com",
+        "media.net",
+        "zedo.com",
+        "adform.net",
+        "adroll.com",
+        "33across.com",
+        "triplelift.com",
+        "contextweb.com",
+        "sonobi.com",
+        "gumgum.com",
+        "kargo.com",
+        "undertone.com",
+        "advertising.com",
+        "quantserve.com",
+        "scorecardresearch.com",
+        "comscore.com",
+        "omtrdc.net",
+        "2o7.net",
+        "demdex.net",
+        "bluekai.com",
+        "krxd.net",
+        "rlcdn.com",
+        "tapad.com",
+        "addthis.com",
+        "sharethis.com",
+        "skimresources.com",
+        "viglink.com",
+        "hotjar.com",
+        "hotjar.io",
+        "mouseflow.com",
+        "luckyorange.com",
+        "crazyegg.com",
+        "fullstory.com",
+        "logrocket.com",
+        "mixpanel.com",
+        "mxpnl.com",
+        "segment.io",
+        "segment.com",
+        "amplitude.com",
+        "heapanalytics.com",
+        "kissmetrics.com",
+        "optimizely.com",
+        "chartbeat.com",
+        "newrelic.com",
+        "nr-data.net",
+        "fingerprintjs.com",
+        "fpjs.io",
+        "fpnpmcdn.net",
+        "moatads.com",
+        "doubleverify.com",
+        "adsafeprotected.com",
+        "app-measurement.com",
+        "adjust.com",
+        "appsflyer.com",
+        "branch.io",
+        "kochava.com",
+        "singular.net",
+        "flurry.com",
+        "telemetry.mozilla.org",
+        "incoming.telemetry.mozilla.org",
+        "crashlytics.com",
+        "adcolony.com",
+        "applovin.com",
+        "chartboost.com",
+        "popads.net",
+        "popcash.net",
+        "propellerads.com",
+        "exoclick.com",
+        "juicyads.com",
+        "trafficjunky.net",
+        "coinhive.com",
+        "coin-hive.com",
+        "authedmine.com",
+        "cryptoloot.pro",
+        "crypto-loot.com",
+        "jsecoin.com",
+        "minero.cc",
+        "webminepool.com",
+        "monerominer.rocks",
+    ])
+});
+
+static BR_REGIONAL_FILTERS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    HashSet::from([
+        "tail.digital",
+        "tailtarget.com",
+        "navegg.com",
+        "ad.uol.com.br",
+        "tm.uol.com.br",
+        "clicklogger.com.br",
+        "rdstation.com.br",
+        "dinamize.com",
+        "lomadee.com",
+        "afilio.com.br",
+    ])
+});
+
+static CMP_ANNOYANCE_DOMAINS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    HashSet::from([
+        "cookielaw.org",
+        "onetrust.com",
+        "cookiebot.com",
+        "consent.cookiebot.com",
+        "trustarc.com",
+        "quantcast.mgr.consensu.org",
+        "didomi.io",
+        "usercentrics.eu",
+        "osano.com",
+        "iubenda.com",
+        "termly.io",
+        "adopt.com.br",
+    ])
+});
+
+static EXTRA_MALWARE_DOMAINS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    HashSet::from([
+        "malware-test.example",
+        "iplogger.org",
+        "grabify.link",
+        "blasze.com",
+        "2no.co",
+        "yip.su",
+        "bmwforum.co",
+    ])
+});
+
+static FACEBOOK_EMBED_DOMAINS: LazyLock<HashSet<&'static str>> =
+    LazyLock::new(|| HashSet::from(["connect.facebook.net", "fbcdn.net"]));
+
+static X_EMBED_DOMAINS: LazyLock<HashSet<&'static str>> =
+    LazyLock::new(|| HashSet::from(["platform.twitter.com", "syndication.twitter.com", "platform.x.com"]));
+
+static LINKEDIN_EMBED_DOMAINS: LazyLock<HashSet<&'static str>> =
+    LazyLock::new(|| HashSet::from(["platform.linkedin.com", "snap.licdn.com"]));
+
+static TRACKING_PARAMS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    HashSet::from([
+        "utm_source",
+        "utm_medium",
+        "utm_campaign",
+        "utm_term",
+        "utm_content",
+        "utm_id",
+        "utm_source_platform",
+        "utm_creative_format",
+        "utm_marketing_tactic",
+        "fbclid",
+        "gclid",
+        "gclsrc",
+        "dclid",
+        "msclkid",
+        "yclid",
+        "mc_cid",
+        "mc_eid",
+        "igshid",
+        "_hsenc",
+        "_hsmi",
+        "mkt_tok",
+        "vero_id",
+        "wickedid",
+        "oly_enc_id",
+        "oly_anon_id",
+        "rb_clickid",
+        "s_cid",
+    ])
+});
+
+static DANGEROUS_EXTENSIONS: &[&str] = &[
+    "exe", "msi", "msp", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh",
+    "scr", "hta", "jar", "com", "pif", "reg", "lnk", "cpl", "dll", "sys",
+];
+
+pub fn is_dangerous_download(filename: &str) -> bool {
+    let lower = filename.trim().to_ascii_lowercase();
+    if let Some((_, ext)) = lower.rsplit_once('.') {
+        return DANGEROUS_EXTENSIONS.contains(&ext);
+    }
+    false
+}
+
+fn match_host_in_set<'a>(host: &str, set: &HashSet<&'a str>) -> Option<&'a str> {
+    let mut current = host;
+    loop {
+        if let Some(&matched) = set.get(current) {
+            return Some(matched);
+        }
+        match current.find('.') {
+            Some(pos) => current = &current[pos + 1..],
+            None => break,
+        }
+    }
+    None
+}
+
+fn match_custom_domain(host: &str, custom: &[String]) -> Option<String> {
+    for rule in custom {
+        let r = rule.trim().trim_start_matches("*.").to_ascii_lowercase();
+        if r.is_empty() {
+            continue;
+        }
+        if host == r || host.ends_with(&format!(".{r}")) {
+            return Some(r);
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone)]
+pub struct ResourceEvalConfig<'a> {
+    pub shield_mode: ShieldMode,
+    pub site_paused: bool,
+    pub filter_br: bool,
+    pub filter_cmp: bool,
+    pub filter_malware: bool,
+    pub allow_fb_embeds: bool,
+    pub allow_x_embeds: bool,
+    pub allow_linkedin_embeds: bool,
+    pub custom_domains: &'a [String],
+}
+
+/// Evaluates whether a subresource request should be blocked by Obstruct Shield.
+pub fn should_block_resource(
+    request_uri: &str,
+    top_document_host: Option<&str>,
+    cfg: &ResourceEvalConfig<'_>,
+) -> Option<String> {
+    let parsed = Url::parse(request_uri).ok()?;
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" && scheme != "ws" && scheme != "wss" {
+        return None;
+    }
+
+    let req_host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+
+    // Always enforce extra malware/IP-grabber domain protection unless site paused
+    if cfg.filter_malware && !cfg.site_paused {
+        if let Some(m) = match_host_in_set(&req_host, &EXTRA_MALWARE_DOMAINS) {
+            return Some(m.to_string());
+        }
+    }
+
+    // Social embed blocking (third-party only — never blocks visiting facebook.com/x.com/linkedin.com directly)
+    let top_lower = top_document_host.map(|t| t.to_ascii_lowercase());
+    let is_third_party = top_lower
+        .as_deref()
+        .map(|top| !is_same_site(&req_host, top))
+        .unwrap_or(false);
+
+    if !cfg.site_paused && is_third_party {
+        let on_meta = top_lower
+            .as_deref()
+            .map(|t| {
+                t.ends_with("facebook.com")
+                    || t.ends_with("instagram.com")
+                    || t.ends_with("messenger.com")
+            })
+            .unwrap_or(false);
+        let on_x = top_lower
+            .as_deref()
+            .map(|t| t.ends_with("twitter.com") || t.ends_with("x.com"))
+            .unwrap_or(false);
+        let on_linkedin = top_lower
+            .as_deref()
+            .map(|t| t.ends_with("linkedin.com"))
+            .unwrap_or(false);
+
+        if !cfg.allow_fb_embeds && !on_meta {
+            if let Some(m) = match_host_in_set(&req_host, &FACEBOOK_EMBED_DOMAINS) {
+                return Some(format!("{m} (social)"));
+            }
+            if req_host.ends_with("facebook.com") && parsed.path().contains("/plugins") {
+                return Some("facebook.com/plugins".to_string());
+            }
+        }
+        if !cfg.allow_x_embeds && !on_x {
+            if let Some(m) = match_host_in_set(&req_host, &X_EMBED_DOMAINS) {
+                return Some(format!("{m} (social)"));
+            }
+        }
+        if !cfg.allow_linkedin_embeds && !on_linkedin {
+            if let Some(m) = match_host_in_set(&req_host, &LINKEDIN_EMBED_DOMAINS) {
+                return Some(format!("{m} (social)"));
+            }
+        }
+    }
+
+    if cfg.shield_mode == ShieldMode::Off || cfg.site_paused {
+        return None;
+    }
+
+    if let Some(custom_hit) = match_custom_domain(&req_host, cfg.custom_domains) {
+        return Some(custom_hit);
+    }
+
+    // Exact same first-party host is allowed unless matched by custom rule above
+    if let Some(top) = top_document_host {
+        if req_host == top.to_ascii_lowercase() {
+            return None;
+        }
+    }
+
+    if let Some(matched) = match_host_in_set(&req_host, &BLOCKED_TRACKER_DOMAINS) {
+        return Some(matched.to_string());
+    }
+
+    if cfg.filter_br {
+        if let Some(matched) = match_host_in_set(&req_host, &BR_REGIONAL_FILTERS) {
+            return Some(matched.to_string());
+        }
+    }
+
+    if cfg.filter_cmp && is_third_party {
+        if let Some(matched) = match_host_in_set(&req_host, &CMP_ANNOYANCE_DOMAINS) {
+            return Some(matched.to_string());
+        }
+    }
+
+    // Aggressive heuristics for third-party beacons, ad frames and telemetry scripts
+    if cfg.shield_mode == ShieldMode::Aggressive && is_third_party {
+        let path = parsed.path().to_ascii_lowercase();
+        if path.contains("/fbevents.js")
+            || path.contains("/gtag/js")
+            || path.contains("/gtm.js")
+            || path.contains("/pagead/")
+            || path.contains("/doubleclick/")
+            || path.contains("/telemetry")
+            || path.ends_with("/pixel.gif")
+            || path.ends_with("/beacon")
+            || path.ends_with("/ads.js")
+            || path.ends_with("/prebid.js")
+        {
+            return Some(format!("{req_host} (agressivo)"));
+        }
+    }
+
+    None
+}
+
+pub fn is_same_site(a: &str, b: &str) -> bool {
+    let a = a.trim_end_matches('.').to_ascii_lowercase();
+    let b = b.trim_end_matches('.').to_ascii_lowercase();
+    if a == b {
+        return true;
+    }
+    let a_parts: Vec<&str> = a.rsplit('.').take(2).collect();
+    let b_parts: Vec<&str> = b.rsplit('.').take(2).collect();
+    a_parts.len() == 2 && a_parts == b_parts
+}
+
+/// Unwraps common bounce/redirect tracking URLs (google.com/url, l.facebook.com/l.php, safelinks, etc.).
+pub fn unwrap_tracking_redirect(raw_url: &str) -> String {
+    let Ok(parsed) = Url::parse(raw_url) else {
+        return raw_url.to_string();
+    };
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let path = parsed.path().to_ascii_lowercase();
+
+    let target_param = if host.ends_with("google.com") && path == "/url" {
+        Some(&["q", "url"][..])
+    } else if (host == "l.facebook.com" || host == "lm.facebook.com" || host == "l.instagram.com")
+        && (path == "/l.php" || path == "/")
+    {
+        Some(&["u"][..])
+    } else if host == "out.reddit.com" {
+        Some(&["url"][..])
+    } else if host.ends_with("safelinks.protection.outlook.com") {
+        Some(&["url"][..])
+    } else {
+        None
+    };
+
+    if let Some(keys) = target_param {
+        for (k, v) in parsed.query_pairs() {
+            if keys.contains(&k.as_ref())
+                && (v.starts_with("https://") || v.starts_with("http://"))
+            {
+                return v.into_owned();
+            }
+        }
+    }
+
+    raw_url.to_string()
+}
+
+/// Redirects common Google/Cloudflare AMP wrapper URLs to the canonical publisher URL.
+pub fn de_amp_url(raw_url: &str) -> String {
+    let Ok(mut parsed) = Url::parse(raw_url) else {
+        return raw_url.to_string();
+    };
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let path = parsed.path().to_string();
+
+    // https://www.google.com/amp/s/example.com/article -> https://example.com/article
+    if host.contains("google.") && (path.starts_with("/amp/s/") || path.starts_with("/amp/")) {
+        let rest = if let Some(r) = path.strip_prefix("/amp/s/") {
+            format!("https://{r}")
+        } else if let Some(r) = path.strip_prefix("/amp/") {
+            format!("https://{r}")
+        } else {
+            return raw_url.to_string();
+        };
+        if Url::parse(&rest).is_ok() {
+            return rest;
+        }
+    }
+
+    // https://cdn.ampproject.org/c/s/example.com/article
+    if host.ends_with("cdn.ampproject.org") && path.starts_with("/c/") {
+        let rest = if let Some(r) = path.strip_prefix("/c/s/") {
+            format!("https://{r}")
+        } else if let Some(r) = path.strip_prefix("/c/") {
+            format!("http://{r}")
+        } else {
+            return raw_url.to_string();
+        };
+        if Url::parse(&rest).is_ok() {
+            return rest;
+        }
+    }
+
+    // Strip ?amp=1 or ?amp
+    if parsed.query().is_some() {
+        let filtered: Vec<(String, String)> = parsed
+            .query_pairs()
+            .filter(|(k, _)| k != "amp")
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        if filtered.len() != parsed.query_pairs().count() {
+            if filtered.is_empty() {
+                parsed.set_query(None);
+            } else {
+                let mut ser = url::form_urlencoded::Serializer::new(String::new());
+                for (k, v) in filtered {
+                    ser.append_pair(&k, &v);
+                }
+                let q = ser.finish();
+                parsed.set_query(Some(&q));
+            }
+            return parsed.to_string();
+        }
+    }
+
+    raw_url.to_string()
+}
+
+/// Strips known tracking parameters (utm_*, fbclid, gclid, etc.) without touching functional query params.
+pub fn strip_tracking_params(raw_url: &str) -> String {
+    let Ok(mut parsed) = Url::parse(raw_url) else {
+        return raw_url.to_string();
+    };
+    if parsed.query().is_none() {
+        return raw_url.to_string();
+    }
+
+    let kept: Vec<(String, String)> = parsed
+        .query_pairs()
+        .filter(|(k, _)| !TRACKING_PARAMS.contains(k.to_ascii_lowercase().as_str()))
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+
+    if kept.len() == parsed.query_pairs().count() {
+        return raw_url.to_string();
+    }
+
+    if kept.is_empty() {
+        parsed.set_query(None);
+    } else {
+        let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        for (k, v) in kept {
+            ser.append_pair(&k, &v);
+        }
+        let new_q = ser.finish();
+        parsed.set_query(Some(&new_q));
+    }
+    parsed.to_string()
+}
+
+pub fn is_local_host(host: &str) -> bool {
+    let h = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    h == "localhost"
+        || h == "127.0.0.1"
+        || h == "::1"
+        || h.ends_with(".localhost")
+        || h.starts_with("192.168.")
+        || h.starts_with("10.")
+}
+
+pub fn has_punycode(host: &str) -> bool {
+    host.split('.')
+        .any(|label| label.to_ascii_lowercase().starts_with("xn--"))
+}
+
+pub fn resolve_omnibox_input(input: &str, engine: SearchEngine) -> String {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return "obstruct://newtab".to_string();
+    }
+    if trimmed.starts_with("obstruct://") {
+        return trimmed.to_string();
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return trimmed.to_string();
+    }
+
+    if lower.starts_with("javascript:") || lower.starts_with("vbscript:") || lower.starts_with("data:") {
+        return trimmed.to_string();
+    }
+
+    let no_spaces = !trimmed.contains(char::is_whitespace);
+    let host_part = trimmed.split('/').next().unwrap_or("");
+    let looks_like_domain = no_spaces
+        && (host_part.eq_ignore_ascii_case("localhost")
+            || host_part.to_ascii_lowercase().starts_with("localhost:")
+            || (host_part.contains('.')
+                && !host_part.starts_with('.')
+                && !host_part.ends_with('.')));
+
+    if looks_like_domain {
+        let base_host = host_part.split(':').next().unwrap_or(host_part);
+        if is_local_host(base_host) || base_host.ends_with(".onion") {
+            return format!("http://{trimmed}");
+        }
+        return format!("https://{trimmed}");
+    }
+
+    engine.search_url(trimmed)
+}
+
+pub struct NavigationEvalOpts<'a> {
+    pub https_only: bool,
+    pub strip_tracking_params: bool,
+    pub de_amp: bool,
+    pub unwrap_redirects: bool,
+    pub tor_only_onion: bool,
+    pub is_tor_tab: bool,
+    pub http_exceptions: &'a HashSet<String>,
+}
+
+pub fn evaluate_navigation(raw_url: &str, opts: &NavigationEvalOpts<'_>) -> NavigationDecision {
+    let trimmed = raw_url.trim();
+    if trimmed.starts_with("obstruct://") {
+        return NavigationDecision::Internal(trimmed.to_string());
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("javascript:")
+        || lower.starts_with("vbscript:")
+        || lower.starts_with("data:text/html")
+    {
+        return NavigationDecision::BlockWithWarning {
+            target_url: trimmed.to_string(),
+            reason_code: "dangerous_scheme",
+            title: "Ação bloqueada por segurança".to_string(),
+            detail: "O Obstruct bloqueou um endereço potencialmente perigoso (execução direta de script)."
+                .to_string(),
+            allow_override: false,
+        };
+    }
+
+    let mut current = trimmed.to_string();
+    if opts.unwrap_redirects {
+        current = unwrap_tracking_redirect(&current);
+    }
+    if opts.de_amp {
+        current = de_amp_url(&current);
+    }
+    if opts.strip_tracking_params {
+        current = strip_tracking_params(&current);
+    }
+
+    let Ok(mut parsed) = Url::parse(&current) else {
+        return NavigationDecision::BlockWithWarning {
+            target_url: trimmed.to_string(),
+            reason_code: "invalid_url",
+            title: "Endereço inválido".to_string(),
+            detail: "Não foi possível interpretar este endereço com segurança.".to_string(),
+            allow_override: false,
+        };
+    };
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return NavigationDecision::BlockWithWarning {
+            target_url: current,
+            reason_code: "credential_url",
+            title: "Possível tentativa de golpe (URL enganosa)".to_string(),
+            detail: "Este endereço inclui usuário ou senha antes do domínio real — técnica comum em golpes de phishing."
+                .to_string(),
+            allow_override: false,
+        };
+    }
+
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let puny = has_punycode(&host);
+
+    if host.ends_with(".onion") && opts.tor_only_onion && !opts.is_tor_tab {
+        return NavigationDecision::BlockWithWarning {
+            target_url: current,
+            reason_code: "onion_requires_tor",
+            title: "Endereço .onion bloqueado fora de janela Tor".to_string(),
+            detail: "Por segurança e privacidade de DNS, endereços .onion só podem ser resolvidos em uma aba Tor/SOCKS5."
+                .to_string(),
+            allow_override: false,
+        };
+    }
+
+    if parsed.scheme() == "http" && !is_local_host(&host) && !host.ends_with(".onion") {
+        if opts.https_only && !opts.http_exceptions.contains(&host) {
+            let _ = parsed.set_scheme("https");
+            return NavigationDecision::Allow {
+                url: parsed.to_string(),
+                upgraded_from_http: true,
+                punycode_warning: puny,
+            };
+        }
+    }
+
+    NavigationDecision::Allow {
+        url: parsed.to_string(),
+        upgraded_from_http: false,
+        punycode_warning: puny,
+    }
+}
+
+pub fn extract_host(raw_url: &str) -> Option<String> {
+    Url::parse(raw_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+}
+
+pub fn check_tor_proxy_reachable(addr: &str) -> bool {
+    let Ok(sock_addr) = addr.trim().parse::<SocketAddr>() else {
+        return false;
+    };
+    TcpStream::connect_timeout(&sock_addr, Duration::from_millis(250)).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn default_res_cfg<'a>(custom: &'a [String]) -> ResourceEvalConfig<'a> {
+        ResourceEvalConfig {
+            shield_mode: ShieldMode::Aggressive,
+            site_paused: false,
+            filter_br: true,
+            filter_cmp: true,
+            filter_malware: true,
+            allow_fb_embeds: false,
+            allow_x_embeds: false,
+            allow_linkedin_embeds: false,
+            custom_domains: custom,
+        }
+    }
+
+    #[test]
+    fn blocks_trackers_social_embeds_and_custom_rules() {
+        let custom = vec!["meu-tracker.test".to_string()];
+        let cfg = default_res_cfg(&custom);
+
+        assert!(should_block_resource(
+            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+            Some("example.com"),
+            &cfg
+        )
+        .is_some());
+        assert!(should_block_resource(
+            "https://connect.facebook.net/pt_BR/sdk.js",
+            Some("noticias.com.br"),
+            &cfg
+        )
+        .is_some());
+        assert!(should_block_resource(
+            "https://platform.twitter.com/widgets.js",
+            Some("noticias.com.br"),
+            &cfg
+        )
+        .is_some());
+        assert!(should_block_resource(
+            "https://sub.meu-tracker.test/beacon.js",
+            Some("blog.com"),
+            &cfg
+        )
+        .is_some());
+        // Direct visit to facebook.com must work
+        assert!(should_block_resource(
+            "https://static.xx.fbcdn.net/rsrc.php/app.js",
+            Some("www.facebook.com"),
+            &cfg
+        )
+        .is_some() == false);
+    }
+
+    #[test]
+    fn unwraps_tracking_redirects_and_de_amp() {
+        assert_eq!(
+            unwrap_tracking_redirect("https://www.google.com/url?q=https%3A%2F%2Fexample.org%2Fartigo&sa=U"),
+            "https://example.org/artigo"
+        );
+        assert_eq!(
+            unwrap_tracking_redirect("https://l.facebook.com/l.php?u=https%3A%2F%2Fnews.org%2Fok"),
+            "https://news.org/ok"
+        );
+        assert_eq!(
+            de_amp_url("https://www.google.com/amp/s/site.com.br/noticia"),
+            "https://site.com.br/noticia"
+        );
+        assert_eq!(
+            de_amp_url("https://site.com.br/noticia?amp=1&id=5"),
+            "https://site.com.br/noticia?id=5"
+        );
+    }
+
+    #[test]
+    fn enforces_onion_protection_and_https_upgrade() {
+        let ex = HashSet::new();
+        let opts = NavigationEvalOpts {
+            https_only: true,
+            strip_tracking_params: true,
+            de_amp: true,
+            unwrap_redirects: true,
+            tor_only_onion: true,
+            is_tor_tab: false,
+            http_exceptions: &ex,
+        };
+        assert!(matches!(
+            evaluate_navigation("http://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion/", &opts),
+            NavigationDecision::BlockWithWarning {
+                reason_code: "onion_requires_tor",
+                ..
+            }
+        ));
+        match evaluate_navigation("http://example.com/login?utm_source=x", &opts) {
+            NavigationDecision::Allow {
+                url,
+                upgraded_from_http,
+                ..
+            } => {
+                assert_eq!(url, "https://example.com/login");
+                assert!(upgraded_from_http);
+            }
+            _ => panic!("expected HTTPS upgrade"),
+        }
+    }
+
+    #[test]
+    fn strips_params_and_detects_phishing_and_dangerous_files() {
+        let ex = HashSet::new();
+        let opts = NavigationEvalOpts {
+            https_only: true,
+            strip_tracking_params: true,
+            de_amp: true,
+            unwrap_redirects: true,
+            tor_only_onion: true,
+            is_tor_tab: false,
+            http_exceptions: &ex,
+        };
+        assert!(matches!(
+            evaluate_navigation("https://banco.com@evil.test/login", &opts),
+            NavigationDecision::BlockWithWarning {
+                reason_code: "credential_url",
+                ..
+            }
+        ));
+        assert!(has_punycode("xn--bnco-7qa.com"));
+        assert!(is_dangerous_download("instalador.exe"));
+        assert!(!is_dangerous_download("documento.pdf"));
+    }
+}

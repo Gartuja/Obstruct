@@ -1,0 +1,516 @@
+use crate::security::{
+    CookiePolicy, HistoryRetention, SearchEngine, SecurityLevel, ShieldMode, WebRtcPolicy,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashSet, VecDeque};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppTheme {
+    Dark,
+    Light,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    // Escudos (Prints 5 & 6)
+    pub shield_mode: ShieldMode,
+    pub show_blocked_count_badge: bool,
+    pub block_scripts: bool,
+    pub block_fingerprinting: bool,
+    pub cookie_policy: CookiePolicy,
+    pub forget_site_on_close: bool,
+    pub filter_br: bool,
+    pub filter_cmp: bool,
+    pub filter_malware: bool,
+    pub custom_blocked_domains: Vec<String>,
+    pub allow_fb_embeds: bool,
+    pub allow_x_embeds: bool,
+    pub allow_linkedin_embeds: bool,
+
+    // Privacidade e Segurança (Prints 2, 3, 4)
+    pub https_only: bool,
+    pub strip_tracking_params: bool,
+    pub de_amp: bool,
+    pub unwrap_tracking_redirects: bool,
+    pub block_lang_fingerprint: bool,
+    pub block_microsoft_recall: bool,
+    pub send_dnt: bool,
+    pub block_popups: bool,
+    pub block_invasive_permissions: bool,
+    pub speech_recognition_local: bool,
+    pub google_push_services: bool,
+    pub webrtc_policy: WebRtcPolicy,
+    pub history_retention: HistoryRetention,
+    pub clear_on_exit: bool,
+
+    // Janelas Tor / Proxy SOCKS5 (Print 3)
+    pub tor_enabled: bool,
+    pub tor_only_onion: bool,
+    pub tor_proxy_addr: String,
+
+    // Coleta de Dados — Zero Telemetria (Print 4)
+    pub zero_telemetry_p3a_off: bool,
+    pub block_diagnostic_reports: bool,
+    pub block_sponsored_ads: bool,
+
+    // Acessibilidade (Print 7)
+    pub focus_highlight: bool,
+    pub caret_browsing: bool,
+    pub swipe_navigation: bool,
+    pub copy_confirmation: bool,
+
+    // Preenchimento Automático e Senhas (Print 8)
+    pub autofill_enabled: bool,
+    pub autofill_in_private: bool,
+    pub email_aliases: Vec<String>,
+
+    // Downloads (Print 9)
+    pub download_dir: String,
+    pub ask_where_to_save: bool,
+    pub show_downloads_on_complete: bool,
+
+    // Idiomas Preferidos (Print 10)
+    pub preferred_languages: Vec<String>,
+
+    // Otimização e Aparência
+    pub hibernate_minutes: u64,
+    pub max_awake_tabs: usize,
+    pub search_engine: SearchEngine,
+    pub theme: AppTheme,
+    pub total_trackers_blocked: u64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let dl_dir = dirs::download_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .to_string_lossy()
+            .to_string();
+        Self {
+            shield_mode: ShieldMode::Aggressive,
+            show_blocked_count_badge: true,
+            block_scripts: false,
+            block_fingerprinting: true,
+            cookie_policy: CookiePolicy::BlockThirdParty,
+            forget_site_on_close: false,
+            filter_br: true,
+            filter_cmp: true,
+            filter_malware: true,
+            custom_blocked_domains: Vec::new(),
+            allow_fb_embeds: false,
+            allow_x_embeds: false,
+            allow_linkedin_embeds: false,
+
+            https_only: true,
+            strip_tracking_params: true,
+            de_amp: true,
+            unwrap_tracking_redirects: true,
+            block_lang_fingerprint: true,
+            block_microsoft_recall: false,
+            send_dnt: true,
+            block_popups: true,
+            block_invasive_permissions: true,
+            speech_recognition_local: false,
+            google_push_services: false,
+            webrtc_policy: WebRtcPolicy::DefaultPublicInterfaceOnly,
+            history_retention: HistoryRetention::ThreeMonths,
+            clear_on_exit: false,
+
+            tor_enabled: false,
+            tor_only_onion: true,
+            tor_proxy_addr: "127.0.0.1:9050".to_string(),
+
+            zero_telemetry_p3a_off: true,
+            block_diagnostic_reports: true,
+            block_sponsored_ads: true,
+
+            focus_highlight: false,
+            caret_browsing: false,
+            swipe_navigation: true,
+            copy_confirmation: true,
+
+            autofill_enabled: false,
+            autofill_in_private: false,
+            email_aliases: Vec::new(),
+
+            download_dir: dl_dir,
+            ask_where_to_save: false,
+            show_downloads_on_complete: true,
+
+            preferred_languages: vec![
+                "pt-BR".to_string(),
+                "pt".to_string(),
+                "en-US".to_string(),
+                "en".to_string(),
+            ],
+
+            hibernate_minutes: 3,
+            max_awake_tabs: 4,
+            search_engine: SearchEngine::DuckDuckGo,
+            theme: AppTheme::Dark,
+            total_trackers_blocked: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Bookmark {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub title: String,
+    pub url: String,
+    pub timestamp: String,
+    #[serde(default)]
+    pub epoch_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DownloadEntry {
+    pub id: u64,
+    pub filename: String,
+    pub url: String,
+    pub path: String,
+    pub status: String,
+    pub is_dangerous: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PersistentStore {
+    pub settings: Settings,
+    pub bookmarks: Vec<Bookmark>,
+    pub history: Vec<HistoryEntry>,
+}
+
+impl PersistentStore {
+    pub fn data_dir() -> PathBuf {
+        let portable_arg = std::env::args().any(|a| a == "--portable");
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                if portable_arg
+                    || dir.join("portable.flag").exists()
+                    || dir.join("portable.txt").exists()
+                {
+                    return dir.join("Data");
+                }
+            }
+        }
+        let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+        base.join("Obstruct")
+    }
+
+    pub fn webview_data_dir() -> PathBuf {
+        Self::data_dir().join("WebView2")
+    }
+
+    pub fn store_path() -> PathBuf {
+        Self::data_dir().join("profile.json")
+    }
+
+    pub fn load() -> Self {
+        let path = Self::store_path();
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(mut store) = serde_json::from_str::<PersistentStore>(&raw) {
+                store.prune_history();
+                return store;
+            }
+        }
+        Self {
+            settings: Settings::default(),
+            bookmarks: vec![
+                Bookmark {
+                    id: 1,
+                    title: "DuckDuckGo".to_string(),
+                    url: "https://duckduckgo.com/".to_string(),
+                },
+                Bookmark {
+                    id: 2,
+                    title: "Wikipedia".to_string(),
+                    url: "https://pt.wikipedia.org/".to_string(),
+                },
+                Bookmark {
+                    id: 3,
+                    title: "GitHub".to_string(),
+                    url: "https://github.com/".to_string(),
+                },
+                Bookmark {
+                    id: 4,
+                    title: "Proton".to_string(),
+                    url: "https://proton.me/".to_string(),
+                },
+            ],
+            history: Vec::new(),
+        }
+    }
+
+    pub fn save(&self) {
+        let dir = Self::data_dir();
+        let _ = fs::create_dir_all(&dir);
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = fs::write(Self::store_path(), json);
+        }
+    }
+
+    pub fn prune_history(&mut self) {
+        let now = unix_now_secs();
+        match self.settings.history_retention {
+            HistoryRetention::Never => self.history.clear(),
+            HistoryRetention::Days7 => {
+                let cutoff = now.saturating_sub(7 * 86_400);
+                self.history.retain(|h| h.epoch_secs == 0 || h.epoch_secs >= cutoff);
+            }
+            HistoryRetention::Days30 => {
+                let cutoff = now.saturating_sub(30 * 86_400);
+                self.history.retain(|h| h.epoch_secs == 0 || h.epoch_secs >= cutoff);
+            }
+            HistoryRetention::ThreeMonths => {
+                let cutoff = now.saturating_sub(90 * 86_400);
+                self.history.retain(|h| h.epoch_secs == 0 || h.epoch_secs >= cutoff);
+            }
+            HistoryRetention::Always => {}
+        }
+    }
+
+    pub fn add_history(&mut self, title: &str, url: &str) {
+        if self.settings.history_retention == HistoryRetention::Never {
+            return;
+        }
+        if url.starts_with("obstruct://") || url.is_empty() || url == "about:blank" {
+            return;
+        }
+        if let Some(first) = self.history.first() {
+            if first.url == url && first.title == title {
+                return;
+            }
+        }
+        let timestamp = format_local_time();
+        self.history.insert(
+            0,
+            HistoryEntry {
+                title: if title.trim().is_empty() {
+                    url.to_string()
+                } else {
+                    title.to_string()
+                },
+                url: url.to_string(),
+                timestamp,
+                epoch_secs: unix_now_secs(),
+            },
+        );
+        self.prune_history();
+        if self.history.len() > 400 {
+            self.history.truncate(400);
+        }
+        self.save();
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BlockedPageData {
+    pub target_url: String,
+    pub reason_code: String,
+    pub title: String,
+    pub detail: String,
+    pub allow_override: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PermissionPrompt {
+    pub id: u64,
+    pub tab_id: u64,
+    pub host: String,
+    pub kind_label: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PopupPrompt {
+    pub tab_id: u64,
+    pub url: String,
+    pub host: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DownloadPrompt {
+    pub id: u64,
+    pub tab_id: u64,
+    pub filename: String,
+    pub host: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TabSnapshot {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+    pub favicon: Option<String>,
+    pub is_private: bool,
+    pub is_tor: bool,
+    pub is_loading: bool,
+    pub is_hibernated: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub blocked_count: u64,
+    pub blocked_domains: Vec<String>,
+    pub security_level: SecurityLevel,
+    pub security_note: String,
+    pub punycode_warning: bool,
+    pub upgraded_https: bool,
+    pub site_shield_paused: bool,
+    pub site_block_scripts: bool,
+    pub site_forget_on_close: bool,
+    pub is_bookmarked: bool,
+}
+
+pub struct TabRuntime {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+    pub favicon: Option<String>,
+    pub is_private: bool,
+    pub is_tor: bool,
+    pub is_loading: bool,
+    pub is_hibernated: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub blocked_count: u64,
+    pub blocked_domains: VecDeque<String>,
+    pub blocked_domain_set: HashSet<String>,
+    pub security_level: SecurityLevel,
+    pub security_note: String,
+    pub punycode_warning: bool,
+    pub upgraded_https: bool,
+    pub site_shield_paused: bool,
+    pub site_block_scripts: bool,
+    pub site_forget_on_close: bool,
+    pub last_host: Option<String>,
+    pub last_active_secs: u64,
+    pub pending_warning: Option<BlockedPageData>,
+    pub webview: Option<wry::WebView>,
+}
+
+impl TabRuntime {
+    pub fn new(id: u64, url: &str, is_private: bool, is_tor: bool, now_secs: u64) -> Self {
+        let is_internal = url.starts_with("obstruct://");
+        let title = internal_page_title(url).unwrap_or("Carregando...").to_string();
+        Self {
+            id,
+            title,
+            url: url.to_string(),
+            favicon: None,
+            is_private: is_private || is_tor,
+            is_tor,
+            is_loading: !is_internal,
+            is_hibernated: false,
+            can_go_back: false,
+            can_go_forward: false,
+            blocked_count: 0,
+            blocked_domains: VecDeque::new(),
+            blocked_domain_set: HashSet::new(),
+            security_level: if is_tor || is_private {
+                SecurityLevel::Private
+            } else if is_internal {
+                SecurityLevel::Internal
+            } else {
+                SecurityLevel::Secure
+            },
+            security_note: if is_tor {
+                "Janela privada com roteamento SOCKS5/Tor ativo.".to_string()
+            } else if is_private {
+                "Sessão privada sem histórico nem rastros locais.".to_string()
+            } else if is_internal {
+                "Página interna protegida do Obstruct.".to_string()
+            } else {
+                "Conexão protegida.".to_string()
+            },
+            punycode_warning: false,
+            upgraded_https: false,
+            site_shield_paused: false,
+            site_block_scripts: false,
+            site_forget_on_close: false,
+            last_host: None,
+            last_active_secs: now_secs,
+            pending_warning: None,
+            webview: None,
+        }
+    }
+
+    pub fn record_blocked(&mut self, domain: String) {
+        self.blocked_count += 1;
+        if !self.blocked_domain_set.contains(&domain) {
+            if self.blocked_domains.len() >= 20 {
+                if let Some(old) = self.blocked_domains.pop_back() {
+                    self.blocked_domain_set.remove(&old);
+                }
+            }
+            self.blocked_domain_set.insert(domain.clone());
+            self.blocked_domains.push_front(domain);
+        }
+    }
+
+    pub fn snapshot(&self, bookmarks: &[Bookmark], global_block_scripts: bool, global_forget: bool) -> TabSnapshot {
+        let is_bookmarked = !self.url.starts_with("obstruct://")
+            && bookmarks.iter().any(|b| b.url == self.url);
+        TabSnapshot {
+            id: self.id,
+            title: self.title.clone(),
+            url: self.url.clone(),
+            favicon: self.favicon.clone(),
+            is_private: self.is_private,
+            is_tor: self.is_tor,
+            is_loading: self.is_loading,
+            is_hibernated: self.is_hibernated,
+            can_go_back: self.can_go_back,
+            can_go_forward: self.can_go_forward,
+            blocked_count: self.blocked_count,
+            blocked_domains: self.blocked_domains.iter().cloned().collect(),
+            security_level: self.security_level.clone(),
+            security_note: self.security_note.clone(),
+            punycode_warning: self.punycode_warning,
+            upgraded_https: self.upgraded_https,
+            site_shield_paused: self.site_shield_paused,
+            site_block_scripts: self.site_block_scripts || global_block_scripts,
+            site_forget_on_close: self.site_forget_on_close || global_forget,
+            is_bookmarked,
+        }
+    }
+}
+
+pub fn internal_page_title(url: &str) -> Option<&'static str> {
+    match url {
+        "obstruct://newtab" => Some("Página Inicial"),
+        "obstruct://speedtest" => Some("Teste de Velocidade"),
+        "obstruct://settings" => Some("Configurações"),
+        "obstruct://bookmarks" => Some("Favoritos"),
+        "obstruct://downloads" => Some("Downloads"),
+        "obstruct://history" => Some("Histórico"),
+        "obstruct://blocked" => Some("Aviso de Segurança"),
+        _ => None,
+    }
+}
+
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn format_local_time() -> String {
+    unsafe {
+        let st = windows::Win32::System::SystemInformation::GetLocalTime();
+        format!(
+            "{:02}/{:02}/{:04} {:02}:{:02}",
+            st.wDay, st.wMonth, st.wYear, st.wHour, st.wMinute
+        )
+    }
+}
