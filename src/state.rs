@@ -82,6 +82,7 @@ pub struct Settings {
     pub search_engine: SearchEngine,
     pub theme: AppTheme,
     pub total_trackers_blocked: u64,
+    pub home_wallpaper_path: Option<String>,
 }
 
 impl Default for Settings {
@@ -143,9 +144,7 @@ impl Default for Settings {
 
             preferred_languages: vec![
                 "pt-BR".to_string(),
-                "pt".to_string(),
                 "en-US".to_string(),
-                "en".to_string(),
             ],
 
             hibernate_minutes: 3,
@@ -153,6 +152,7 @@ impl Default for Settings {
             search_engine: SearchEngine::DuckDuckGo,
             theme: AppTheme::Dark,
             total_trackers_blocked: 0,
+            home_wallpaper_path: None,
         }
     }
 }
@@ -214,6 +214,17 @@ impl PersistentStore {
 
     pub fn store_path() -> PathBuf {
         Self::data_dir().join("profile.json")
+    }
+
+    pub fn resolve_wallpaper_path(settings: &Settings) -> Option<PathBuf> {
+        let rel = settings.home_wallpaper_path.as_deref()?;
+        let candidate = PathBuf::from(rel);
+        let full = if candidate.is_absolute() {
+            candidate
+        } else {
+            Self::data_dir().join(candidate)
+        };
+        if full.is_file() { Some(full) } else { None }
     }
 
     pub fn load() -> Self {

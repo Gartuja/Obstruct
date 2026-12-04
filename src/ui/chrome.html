@@ -337,13 +337,26 @@
   const ICON_INFO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>';
   const ICON_MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
 
+  function fmtMem(mb) {
+    if (!mb || mb < 1024) return `${mb || 0} MB`;
+    return (mb / 1024).toFixed(1).replace(/\.0$/, '') + ' GB';
+  }
+
   window.__OBSTRUCT_CHROME__ = function(state) {
     document.documentElement.setAttribute('data-theme', state.theme || 'dark');
 
     const asleep = state.hibernated_tabs || 0;
+    const totalMb = state.total_ram_mb || 0;
+    const usedText = fmtMem(state.ram_mb);
+    const totalText = totalMb > 0 ? fmtMem(totalMb) : '--';
+    const ramSummary = totalMb > 0 ? `${usedText} / ${totalText}` : usedText;
+    const ecoPill = document.getElementById('eco-pill');
+    ecoPill.title = totalMb > 0
+      ? `Usando ${usedText} de ${totalText} de RAM total • Clique para hibernar abas inativas (Ctrl+Shift+E)`
+      : 'Hibernar abas inativas para economizar memória (Ctrl+Shift+E)';
     document.getElementById('eco-text').textContent = asleep > 0
-      ? `${state.ram_mb} MB • ${asleep} Eco`
-      : `${state.ram_mb} MB • Eco`;
+      ? `${ramSummary} • ${asleep} Eco`
+      : `${ramSummary} • Eco`;
 
     const tabsEl = document.getElementById('tabs');
     tabsEl.innerHTML = '';

@@ -5,12 +5,13 @@ use tao::event_loop::EventLoopProxy;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
     FaviconChangedEventHandler, HistoryChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
     NavigationCompletedEventHandler, ServerCertificateErrorDetectedEventHandler,
-    TrySuspendCompletedHandler, WebResourceRequestedEventHandler, take_pwstr,
+    TrySuspendCompletedHandler, WebResourceRequestedEventHandler, take_pwstr, wait_with_pump,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
-use windows::core::{BOOL, HSTRING, Interface, PWSTR, w};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 use wry::WebViewExtWindows;
 
 #[derive(Debug, Clone)]
@@ -180,6 +181,7 @@ pub enum BrowserEvent {
     },
     Shortcut(ShortcutAction),
     SpeedTestUpdated(crate::speedtest::SpeedTestState),
+    TorInstallUpdated(crate::tor::TorInstallState),
     ChromeLoaded,
     InternalLoaded,
     Tick,
@@ -366,6 +368,36 @@ pub fn resume_webview(webview: &wry::WebView) {
             }
         }
     }
+}
+
+pub fn create_tor_environment(
+    tor_dir: &std::path::Path,
+    socks_addr: &str,
+) -> Option<ICoreWebView2Environment> {
+    let args = format!(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,SpareRendererForSitePerProcess,BackForwardCache,HttpsUpgrades,AsyncDns,DnsOverHttps,UseDnsHttpsSvcb,EncryptedClientHello --disable-background-networking --disable-sync --no-pings --webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=socks5://{socks_addr} --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost\""
+    );
+    let _ = std::fs::create_dir_all(tor_dir);
+    let data_dir = HSTRING::from(tor_dir.as_os_str());
+    let options = CoreWebView2EnvironmentOptions::default();
+    let (tx, rx) = std::sync::mpsc::channel::<Option<ICoreWebView2Environment>>();
+    unsafe {
+        options.set_additional_browser_arguments(args);
+        options.set_are_browser_extensions_enabled(false);
+        let res = CreateCoreWebView2EnvironmentWithOptions(
+            PCWSTR::null(),
+            &data_dir,
+            &ICoreWebView2EnvironmentOptions::from(options),
+            &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |hr, env| {
+                let _ = tx.send(if hr.is_ok() { env } else { None });
+                Ok(())
+            })),
+        );
+        if res.is_err() {
+            return None;
+        }
+    }
+    wait_with_pump(rx).ok().flatten()
 }
 
 pub fn configure_shell_webview(webview: &wry::WebView, proxy: EventLoopProxy<BrowserEvent>) {

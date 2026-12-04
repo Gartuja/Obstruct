@@ -5,6 +5,7 @@ mod memory;
 mod security;
 mod speedtest;
 mod state;
+mod tor;
 mod ui;
 mod webview_ext;
 
@@ -13,6 +14,7 @@ use crate::security::{
     ShieldMode,
 };
 use crate::speedtest::SpeedTestState;
+use crate::tor::{TorInstallState, TorProcessGuard};
 use crate::state::{
     AppTheme, BlockedPageData, Bookmark, DownloadEntry, DownloadPrompt, PermissionPrompt,
     PersistentStore, PopupPrompt, TabRuntime, TabSnapshot, internal_page_title,
@@ -172,14 +174,23 @@ enum UiCommand {
         index: usize,
     },
     TestTor,
+    OpenTorUrl {
+        url: String,
+    },
+    InstallTorEngine {
+        url: String,
+    },
     OpenSpeedTest,
     RunSpeedTest,
+    PickHomeWallpaper,
+    ClearHomeWallpaper,
 }
 
 #[derive(Serialize)]
 struct ChromePayload {
     theme: AppTheme,
     ram_mb: u64,
+    total_ram_mb: u64,
     awake_tabs: usize,
     hibernated_tabs: usize,
     total_blocked: u64,
@@ -201,9 +212,13 @@ struct InternalPayload {
     is_private: bool,
     is_tor: bool,
     ram_mb: u64,
+    total_ram_mb: u64,
     awake_tabs: usize,
     hibernated_tabs: usize,
     tor_status: String,
+    tor_install: TorInstallState,
+    has_home_wallpaper: bool,
+    home_wallpaper_rev: u64,
     settings: state::Settings,
     bookmarks: Vec<Bookmark>,
     downloads: Vec<DownloadEntry>,
@@ -216,13 +231,18 @@ struct BrowserApp {
     window: Window,
     shared_env: ICoreWebView2Environment,
     tor_env: Option<ICoreWebView2Environment>,
-    _tor_ctx: Option<WebContext>,
+    tor_env_addr: Option<String>,
+    tor_guard: TorProcessGuard,
+    tor_install: TorInstallState,
+    pending_tor_url: Option<(u64, String)>,
     chrome_webview: WebView,
     internal_webview: WebView,
     proxy: EventLoopProxy<BrowserEvent>,
     start_instant: Instant,
 
     store: PersistentStore,
+    wallpaper_path_shared: Arc<RwLock<Option<PathBuf>>>,
+    home_wallpaper_rev: u64,
     tabs: Vec<TabRuntime>,
     active_tab_id: u64,
     next_tab_id: u64,
@@ -240,6 +260,7 @@ struct BrowserApp {
     last_clipboard_seq: u32,
 
     ram_mb: u64,
+    total_ram_mb: u64,
     chrome_ready: bool,
     internal_ready: bool,
     is_minimized: bool,
@@ -445,6 +466,7 @@ impl BrowserApp {
             let payload = ChromePayload {
                 theme: self.store.settings.theme,
                 ram_mb: self.ram_mb,
+                total_ram_mb: self.total_ram_mb,
                 awake_tabs,
                 hibernated_tabs,
                 total_blocked: self.store.settings.total_trackers_blocked,
@@ -473,9 +495,17 @@ impl BrowserApp {
                         is_private: tab.is_private,
                         is_tor: tab.is_tor,
                         ram_mb: self.ram_mb,
+                        total_ram_mb: self.total_ram_mb,
                         awake_tabs,
                         hibernated_tabs,
                         tor_status: self.tor_status.clone(),
+                        tor_install: self.tor_install.clone(),
+                        has_home_wallpaper: self
+                            .wallpaper_path_shared
+                            .read()
+                            .map(|g| g.is_some())
+                            .unwrap_or(false),
+                        home_wallpaper_rev: self.home_wallpaper_rev,
                         settings: self.store.settings.clone(),
                         bookmarks: self.store.bookmarks.clone(),
                         downloads: self.downloads.clone(),
@@ -538,34 +568,36 @@ impl BrowserApp {
     }
 
     fn ensure_tor_environment(&mut self) -> Option<ICoreWebView2Environment> {
-        if let Some(env) = &self.tor_env {
-            return Some(env.clone());
+        let configured = self.store.settings.tor_proxy_addr.trim().to_string();
+        let data_dir = PersistentStore::data_dir();
+        let live_addr =
+            match tor::ensure_tor_proxy_running(&configured, &data_dir, &mut self.tor_guard) {
+                Some(a) => a,
+                None => {
+                    self.tor_status = format!(
+                        "Nenhum proxy Tor ativo em {configured} (ou 9050/9150) e tor.exe não encontrado localmente."
+                    );
+                    return None;
+                }
+            };
+
+        if live_addr != self.store.settings.tor_proxy_addr {
+            self.store.settings.tor_proxy_addr = live_addr.clone();
+            self.store.save();
         }
-        let addr = self.store.settings.tor_proxy_addr.trim().to_string();
-        if !security::check_tor_proxy_reachable(&addr) {
-            self.tor_status = format!(
-                "Proxy Tor/SOCKS5 não detectado em {addr}. Inicie o Tor/Orbot ou ajuste a porta."
-            );
-            return None;
+
+        if let (Some(env), Some(cached_addr)) = (&self.tor_env, &self.tor_env_addr) {
+            if cached_addr == &live_addr {
+                self.tor_status = format!("Conectado ao proxy SOCKS5/Tor em {live_addr}.");
+                return Some(env.clone());
+            }
         }
-        let tor_dir = PersistentStore::data_dir().join("TorWebView2");
-        let mut tor_ctx = WebContext::new(Some(tor_dir));
-        let args = format!(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,SpareRendererForSitePerProcess,BackForwardCache --disable-background-networking --no-pings --webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=socks5://{addr} --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1\""
-        );
-        let dummy = WebViewBuilder::new_with_web_context(&mut tor_ctx)
-            .with_additional_browser_args(args)
-            .with_incognito(true)
-            .with_visible(false)
-            .with_bounds(Rect::default())
-            .with_url("about:blank")
-            .build_as_child(&self.window)
-            .ok()?;
-        let env = dummy.environment();
-        drop(dummy);
-        self._tor_ctx = Some(tor_ctx);
+
+        let tor_dir = data_dir.join("TorWebView2");
+        let env = webview_ext::create_tor_environment(&tor_dir, &live_addr)?;
         self.tor_env = Some(env.clone());
-        self.tor_status = format!("Conectado ao proxy SOCKS5/Tor em {addr}.");
+        self.tor_env_addr = Some(live_addr.clone());
+        self.tor_status = format!("Conectado ao proxy SOCKS5/Tor em {live_addr}.");
         Some(env)
     }
 
@@ -835,19 +867,31 @@ impl BrowserApp {
             builder = builder.with_profile_name("obstruct_web");
         }
 
-        if let Ok(wv) = builder.build_as_child(&self.window) {
-            webview_ext::configure_tab_webview(
-                tab_id,
-                is_private || is_tor,
-                &wv,
-                self.shield_policy.clone(),
-                self.proxy.clone(),
-            );
-            if let Some(tab) = self.tab_mut(tab_id) {
-                tab.webview = Some(wv);
-                tab.is_hibernated = false;
+        match builder.build_as_child(&self.window) {
+            Ok(wv) => {
+                webview_ext::configure_tab_webview(
+                    tab_id,
+                    is_private || is_tor,
+                    &wv,
+                    self.shield_policy.clone(),
+                    self.proxy.clone(),
+                );
+                if let Some(tab) = self.tab_mut(tab_id) {
+                    tab.webview = Some(wv);
+                    tab.is_hibernated = false;
+                }
+                self.enforce_max_awake_tabs();
             }
-            self.enforce_max_awake_tabs();
+            Err(err) => {
+                self.show_security_block(
+                    tab_id,
+                    url.to_string(),
+                    if is_tor { "tor_nav_failed" } else { "webview_error" },
+                    "Não foi possível inicializar a visualização da aba".to_string(),
+                    format!("Detalhes técnicos do motor WebView2: {err}"),
+                    false,
+                );
+            }
         }
     }
 
@@ -881,6 +925,40 @@ impl BrowserApp {
 
     fn navigate_tab(&mut self, tab_id: u64, raw_input: &str) {
         let resolved = security::resolve_omnibox_input(raw_input, self.store.settings.search_engine);
+        if security::is_onion_url(&resolved) {
+            let currently_tor = self
+                .tabs
+                .iter()
+                .find(|t| t.id == tab_id)
+                .map(|t| t.is_tor)
+                .unwrap_or(false);
+            if !currently_tor {
+                let on_internal = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .map(|t| t.url.starts_with("obstruct://"))
+                    .unwrap_or(false);
+                if on_internal {
+                    if let Some(tab) = self.tab_mut(tab_id) {
+                        tab.is_tor = true;
+                        tab.is_private = true;
+                        tab.webview = None;
+                    }
+                    if !self.store.settings.tor_enabled {
+                        self.store.settings.tor_enabled = true;
+                        self.store.save();
+                    }
+                } else {
+                    if !self.store.settings.tor_enabled {
+                        self.store.settings.tor_enabled = true;
+                        self.store.save();
+                    }
+                    self.new_tab(&resolved, true, true, true);
+                    return;
+                }
+            }
+        }
         let is_tor = self
             .tabs
             .iter()
@@ -1642,15 +1720,52 @@ impl BrowserApp {
                 self.push_ui_state();
             }
             UiCommand::TestTor => {
-                let addr = self.store.settings.tor_proxy_addr.trim().to_string();
-                if security::check_tor_proxy_reachable(&addr) {
-                    self.tor_status = format!("Proxy Tor/SOCKS5 detectado e respondendo em {addr}.");
+                let configured = self.store.settings.tor_proxy_addr.trim().to_string();
+                let data_dir = PersistentStore::data_dir();
+                if let Some(addr) =
+                    tor::ensure_tor_proxy_running(&configured, &data_dir, &mut self.tor_guard)
+                {
+                    if addr != self.store.settings.tor_proxy_addr {
+                        self.store.settings.tor_proxy_addr = addr.clone();
+                        self.store.save();
+                    }
+                    self.tor_status =
+                        format!("Proxy Tor/SOCKS5 conectado e respondendo em {addr}.");
                 } else {
                     self.tor_status = format!(
-                        "Nenhum proxy Tor/SOCKS5 encontrado em {addr}. Inicie o Tor/Orbot localmente e tente novamente."
+                        "Nenhum proxy Tor/SOCKS5 encontrado em {configured} (ou 9050/9150). Clique em \"Baixar motor Tor\" ou inicie o Tor/Orbot."
                     );
                 }
                 self.push_ui_state();
+            }
+            UiCommand::OpenTorUrl { url } => {
+                if !self.store.settings.tor_enabled {
+                    self.store.settings.tor_enabled = true;
+                    self.store.save();
+                }
+                let id = self.active_tab_id;
+                if let Some(tab) = self.tab_mut(id) {
+                    tab.is_tor = true;
+                    tab.is_private = true;
+                    tab.webview = None;
+                    tab.pending_warning = None;
+                }
+                self.navigate_tab(id, &url);
+            }
+            UiCommand::InstallTorEngine { url } => {
+                if !self.tor_install.running {
+                    let target = url.trim().to_string();
+                    if !target.is_empty() {
+                        self.pending_tor_url = Some((self.active_tab_id, target));
+                    }
+                    self.tor_install = TorInstallState {
+                        running: true,
+                        progress_msg: "Iniciando download do motor Tor oficial...".to_string(),
+                        ..Default::default()
+                    };
+                    self.push_ui_state();
+                    tor::spawn_tor_installer(PersistentStore::data_dir(), self.proxy.clone());
+                }
             }
             UiCommand::OpenSpeedTest => {
                 let id = self.active_tab_id;
@@ -1661,12 +1776,55 @@ impl BrowserApp {
                 if !self.speed_test.running {
                     self.speed_test = SpeedTestState {
                         running: true,
-                        stage: "Iniciando medição...".to_string(),
+                        stage: "Iniciando medição de 10 segundos...".to_string(),
+                        duration_secs: 10,
+                        elapsed_secs: 0.0,
+                        progress_pct: 1,
                         ..Default::default()
                     };
                     self.push_ui_state();
                     speedtest::spawn_speed_test(self.proxy.clone());
                 }
+            }
+            UiCommand::PickHomeWallpaper => {
+                if let Some(src) = rfd::FileDialog::new()
+                    .set_title("Escolha uma imagem de fundo para a Página Inicial")
+                    .add_filter("Imagens", &["png", "jpg", "jpeg", "webp", "bmp", "gif"])
+                    .pick_file()
+                {
+                    let ext = src
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|s| s.to_ascii_lowercase())
+                        .unwrap_or_else(|| "jpg".to_string());
+                    let filename = format!("wallpaper.{ext}");
+                    let data_dir = PersistentStore::data_dir();
+                    let _ = std::fs::create_dir_all(&data_dir);
+                    let dest = data_dir.join(&filename);
+                    if std::fs::copy(&src, &dest).is_ok() {
+                        self.store.settings.home_wallpaper_path = Some(filename);
+                        self.store.save();
+                        if let Ok(mut wp) = self.wallpaper_path_shared.write() {
+                            *wp = Some(dest);
+                        }
+                        self.home_wallpaper_rev += 1;
+                        self.push_ui_state();
+                    }
+                }
+            }
+            UiCommand::ClearHomeWallpaper => {
+                if let Some(old_path) = self
+                    .wallpaper_path_shared
+                    .write()
+                    .ok()
+                    .and_then(|mut wp| wp.take())
+                {
+                    let _ = std::fs::remove_file(old_path);
+                }
+                self.store.settings.home_wallpaper_path = None;
+                self.store.save();
+                self.home_wallpaper_rev += 1;
+                self.push_ui_state();
             }
         }
     }
@@ -1871,12 +2029,15 @@ impl BrowserApp {
                 );
             }
             BrowserEvent::NavigationFailed { tab_id, url } => {
-                let upgraded_http = self
+                let (upgraded_http, is_tor_tab) = self
                     .tabs
                     .iter()
                     .find(|t| t.id == tab_id)
-                    .map(|t| t.upgraded_https)
-                    .unwrap_or(false);
+                    .map(|t| (t.upgraded_https, t.is_tor))
+                    .unwrap_or((false, false));
+                if let Some(tab) = self.tab_mut(tab_id) {
+                    tab.is_loading = false;
+                }
                 if upgraded_http && url.starts_with("https://") {
                     let http_fallback = url.replacen("https://", "http://", 1);
                     self.show_security_block(
@@ -1887,6 +2048,17 @@ impl BrowserApp {
                         "O Obstruct tentou atualizar este endereço para HTTPS criptografado, mas o servidor não respondeu com segurança. Você pode voltar ou abrir via HTTP sem criptografia.".to_string(),
                         true,
                     );
+                } else if is_tor_tab {
+                    self.show_security_block(
+                        tab_id,
+                        url,
+                        "tor_nav_failed",
+                        "Não foi possível carregar este endereço na rede Tor".to_string(),
+                        "Se o motor Tor acabou de iniciar, aguarde alguns segundos para completar o circuito Tor e clique em \"Tentar novamente\".".to_string(),
+                        false,
+                    );
+                } else {
+                    self.push_ui_state();
                 }
             }
             BrowserEvent::NavigationRedirect {
@@ -1951,7 +2123,8 @@ impl BrowserApp {
                 is_private,
                 is_tor,
             } => {
-                self.new_tab(&url, is_private, is_tor, true);
+                let open_tor = is_tor || security::is_onion_url(&url);
+                self.new_tab(&url, is_private || open_tor, open_tor, true);
             }
             BrowserEvent::PopupBlocked { tab_id, url } => {
                 let host = security::extract_host(&url).unwrap_or_else(|| url.clone());
@@ -2075,6 +2248,37 @@ impl BrowserApp {
                 self.speed_test = st;
                 self.push_ui_state();
             }
+            BrowserEvent::TorInstallUpdated(st) => {
+                let finished_ok = !st.running && st.error.is_none() && st.ready_addr.is_some();
+                if finished_ok {
+                    if let Some(addr) = tor::ensure_tor_proxy_running(
+                        &self.store.settings.tor_proxy_addr,
+                        &PersistentStore::data_dir(),
+                        &mut self.tor_guard,
+                    ) {
+                        self.store.settings.tor_proxy_addr = addr.clone();
+                        self.store.settings.tor_enabled = true;
+                        self.store.save();
+                        self.tor_env = None;
+                        self.tor_env_addr = None;
+                        self.tor_status = format!("Motor Tor instalado e rodando em {addr}.");
+                    }
+                }
+                self.tor_install = st;
+                if finished_ok {
+                    if let Some((tab_id, pending_url)) = self.pending_tor_url.take() {
+                        if let Some(tab) = self.tab_mut(tab_id) {
+                            tab.is_tor = true;
+                            tab.is_private = true;
+                            tab.webview = None;
+                            tab.pending_warning = None;
+                        }
+                        self.navigate_tab(tab_id, &pending_url);
+                        return;
+                    }
+                }
+                self.push_ui_state();
+            }
             BrowserEvent::Tick => self.handle_tick(),
         }
     }
@@ -2195,6 +2399,11 @@ fn main() -> wry::Result<()> {
         browser_args.push_str(" --enable-caret-browsing");
     }
 
+    let initial_wallpaper = PersistentStore::resolve_wallpaper_path(&store.settings);
+    let wallpaper_path_shared = Arc::new(RwLock::new(initial_wallpaper));
+    let wp_chrome = wallpaper_path_shared.clone();
+    let wp_internal = wallpaper_path_shared.clone();
+
     let proxy_chrome_ipc = proxy.clone();
     let proxy_chrome_load = proxy.clone();
     let chrome_webview = WebViewBuilder::new_with_web_context(&mut web_ctx)
@@ -2207,8 +2416,9 @@ fn main() -> wry::Result<()> {
             position: WryLogicalPosition::new(0, 0).into(),
             size: WryLogicalSize::new(initial_size.width, BASE_CHROME_HEIGHT).into(),
         })
-        .with_custom_protocol("obstruct".to_string(), |_id, req| {
-            let (mime, body) = ui::serve_shell_asset(req.uri().path());
+        .with_custom_protocol("obstruct".to_string(), move |_id, req| {
+            let wp_guard = wp_chrome.read().ok().and_then(|g| g.clone());
+            let (mime, body) = ui::serve_shell_asset(req.uri().path(), wp_guard.as_deref());
             Response::builder()
                 .header("Content-Type", mime)
                 .body(Cow::Owned(body))
@@ -2250,10 +2460,12 @@ fn main() -> wry::Result<()> {
             )
             .into(),
         })
-        .with_custom_protocol("obstruct".to_string(), |_id, req| {
-            let (mime, body) = ui::serve_shell_asset(req.uri().path());
+        .with_custom_protocol("obstruct".to_string(), move |_id, req| {
+            let wp_guard = wp_internal.read().ok().and_then(|g| g.clone());
+            let (mime, body) = ui::serve_shell_asset(req.uri().path(), wp_guard.as_deref());
             Response::builder()
                 .header("Content-Type", mime)
+                .header("Cache-Control", "no-store")
                 .body(Cow::Owned(body))
                 .unwrap()
         })
@@ -2284,18 +2496,24 @@ fn main() -> wry::Result<()> {
 
     let initial_tab = TabRuntime::new(1, "obstruct://newtab", false, false, 0);
     let ram_mb = memory::measure_browser_tree_ram_mb();
+    let total_ram_mb = memory::measure_total_system_ram_mb();
     let initial_clip_seq = unsafe { GetClipboardSequenceNumber() };
 
     let mut app = BrowserApp {
         window,
         shared_env,
         tor_env: None,
-        _tor_ctx: None,
+        tor_env_addr: None,
+        tor_guard: TorProcessGuard::new(),
+        tor_install: TorInstallState::default(),
+        pending_tor_url: None,
         chrome_webview,
         internal_webview,
         proxy: proxy.clone(),
         start_instant: Instant::now(),
         store,
+        wallpaper_path_shared,
+        home_wallpaper_rev: 1,
         tabs: vec![initial_tab],
         active_tab_id: 1,
         next_tab_id: 1,
@@ -2311,6 +2529,7 @@ fn main() -> wry::Result<()> {
         tor_status: String::new(),
         last_clipboard_seq: initial_clip_seq,
         ram_mb,
+        total_ram_mb,
         chrome_ready: false,
         internal_ready: false,
         is_minimized: false,
@@ -2366,6 +2585,7 @@ fn main() -> wry::Result<()> {
                 } else {
                     app.store.save();
                 }
+                app.tor_guard.kill();
                 *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(browser_event) => {
@@ -2385,7 +2605,8 @@ fn main() -> wry::Result<()> {
                             app.tabs.len(),
                             app.tabs.iter().filter(|t| t.is_hibernated).count()
                         );
-                        *control_flow = ControlFlow::Exit;
+                        app.tor_guard.kill();
+                *control_flow = ControlFlow::Exit;
                     } else if app.start_instant.elapsed() > Duration::from_secs(12) {
                         eprintln!(
                             "SMOKE_TIMEOUT chrome_ready={} internal_ready={}",

@@ -49,14 +49,20 @@
     background: var(--bg); color: var(--text);
     font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
     min-height: 100vh; padding: 14px 18px 26px;
+    background-size: cover; background-position: center; background-attachment: fixed; background-repeat: no-repeat;
   }
   button, input, select { font-family: inherit; color: inherit; }
   button { cursor: pointer; border: none; background: none; }
   .container { width: 100%; max-width: 1360px; margin: 0 auto; }
 
-  .hero { display: flex; flex-direction: column; align-items: center; margin-top: 34px; margin-bottom: 24px; text-align: center; }
+  .hero { display: flex; flex-direction: column; align-items: center; margin-top: 30px; margin-bottom: 22px; text-align: center; }
   .hero-logo svg { width: 82px; height: 82px; }
   .hero h1 { font-size: 28px; font-weight: 600; letter-spacing: -0.02em; margin-top: 10px; }
+  .clock-digital {
+    font-size: 24px; font-weight: 500; letter-spacing: 0.05em;
+    font-variant-numeric: tabular-nums; margin-top: 4px; color: var(--accent-text);
+    text-shadow: 0 1px 10px rgba(0, 0, 0, 0.35);
+  }
 
   .mode-badge { margin-top: 10px; padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; }
   .mode-badge.priv { background: var(--priv-soft); color: var(--priv); }
@@ -72,7 +78,7 @@
   .search-box input { flex: 1; border: none; outline: none; background: transparent; font-size: 14.5px; }
   .search-btn { height: 36px; padding: 0 16px; border-radius: 10px; background: var(--accent); color: #05251a; font-weight: 600; font-size: 13px; }
 
-  .stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 24px; max-width: 820px; margin-left: auto; margin-right: auto; }
+  .stats-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-bottom: 24px; max-width: 620px; margin-left: auto; margin-right: auto; }
   .stat-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
   .stat-val { font-size: 20px; font-weight: 600; color: var(--accent-text); }
   .stat-lbl { font-size: 12px; color: var(--muted); margin-top: 3px; }
@@ -163,11 +169,19 @@
   .warn-box p { font-size: 13.5px; color: var(--muted); line-height: 1.5; margin-bottom: 14px; }
   .warn-url { background: var(--bg-input); border: 1px solid var(--border); padding: 9px 11px; border-radius: 8px; font-family: Consolas, monospace; font-size: 12px; word-break: break-all; margin-bottom: 16px; }
 
-  .speed-card { max-width: 720px; margin: 16px auto 0; background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; }
-  .speed-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 16px 0; }
-  .speed-box { background: var(--bg-card-2); border: 1px solid var(--border); border-radius: 10px; padding: 14px; text-align: center; }
-  .speed-num { font-size: 24px; font-weight: 700; color: var(--accent-text); }
+  .speed-card { max-width: 760px; margin: 16px auto 0; background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; }
+  .speed-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 14px 0; }
+  @media (max-width: 640px) { .speed-grid { grid-template-columns: repeat(2, 1fr); } }
+  .speed-box { background: var(--bg-card-2); border: 1px solid var(--border); border-radius: 10px; padding: 13px 10px; text-align: center; }
+  .speed-num { font-size: 22px; font-weight: 700; color: var(--accent-text); font-variant-numeric: tabular-nums; }
   .speed-unit { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .prog-track { width: 100%; height: 8px; border-radius: 999px; background: var(--bg-input); border: 1px solid var(--border); overflow: hidden; margin-top: 12px; }
+  .prog-fill { height: 100%; background: var(--accent); transition: width 0.25s ease; }
+  .quality-card { margin-top: 12px; padding: 12px 14px; border-radius: 10px; background: var(--accent-soft); border: 1px solid rgba(16,185,129,0.28); }
+  .quality-card.warn { background: rgba(245,158,11,0.12); border-color: rgba(245,158,11,0.35); }
+  .quality-card.danger { background: var(--danger-soft); border-color: rgba(239,68,68,0.35); }
+  .quality-title { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+  .quality-desc { font-size: 12.5px; color: var(--text); opacity: 0.9; line-height: 1.45; }
 </style>
 </head>
 <body>
@@ -217,10 +231,46 @@
     `;
   }
 
+  function fmtMem(mb) {
+    if (!mb || mb < 1024) return `${mb || 0} MB`;
+    return (mb / 1024).toFixed(1).replace(/\.0$/, '') + ' GB';
+  }
+
   function langLabel(code) {
     const map = {
-      'pt-BR': 'português (Brasil)', 'pt': 'português', 'en-US': 'inglês (Estados Unidos)',
-      'en': 'inglês', 'ja': 'japonês', 'es': 'espanhol', 'fr': 'francês', 'de': 'alemão', 'it': 'italiano'
+      'pt-BR': 'Português (Brasil)',
+      'pt-PT': 'Português (Portugal)',
+      'en-US': 'Inglês (Estados Unidos)',
+      'en-GB': 'Inglês (Reino Unido)',
+      'es': 'Espanhol',
+      'es-419': 'Espanhol (América Latina)',
+      'fr': 'Francês',
+      'de': 'Alemão',
+      'it': 'Italiano',
+      'ja': 'Japonês',
+      'ko': 'Coreano',
+      'zh-CN': 'Chinês (Simplificado)',
+      'zh-TW': 'Chinês (Tradicional)',
+      'ru': 'Russo',
+      'ar': 'Árabe',
+      'hi': 'Hindi',
+      'bn': 'Bengali',
+      'nl': 'Holandês',
+      'pl': 'Polonês',
+      'tr': 'Turco',
+      'sv': 'Sueco',
+      'no': 'Norueguês',
+      'da': 'Dinamarquês',
+      'fi': 'Finlandês',
+      'uk': 'Ucraniano',
+      'cs': 'Tcheco',
+      'ro': 'Romeno',
+      'hu': 'Húngaro',
+      'el': 'Grego',
+      'he': 'Hebraico',
+      'id': 'Indonésio',
+      'vi': 'Vietnamita',
+      'th': 'Tailandês'
     };
     return map[code] || code;
   }
@@ -388,7 +438,8 @@
     }
 
     if (SETTINGS_TAB === 'tor') {
-      const torStatus = state.tor_status || 'Clique em "Testar conexão" para verificar o proxy SOCKS5 local.';
+      const torStatus = state.tor_status || 'Clique em "Testar / Conectar" para verificar ou iniciar o proxy Tor SOCKS5 local.';
+      const tInst = state.tor_install || {};
       return `
         <div class="card">
           <h3>Janelas Tor / Proxy SOCKS5</h3>
@@ -397,18 +448,19 @@
             ${sw('tor_enabled', s.tor_enabled)}
           </div>
           <div class="setting-row">
-            <div><div class="setting-name">Resolver apenas endereços .onion em janelas do Tor</div><div class="setting-desc">Impede vazamento de consultas .onion em abas normais sem Tor.</div></div>
+            <div><div class="setting-name">Resolver apenas endereços .onion em janelas do Tor</div><div class="setting-desc">Redireciona endereços .onion para uma janela Tor segura e evita vazamento DNS.</div></div>
             ${sw('tor_only_onion', s.tor_only_onion)}
           </div>
           <div class="setting-row" style="flex-wrap:wrap">
-            <div style="flex:1;min-width:220px"><div class="setting-name">Endereço do proxy Tor / Ponte SOCKS5</div><div class="setting-desc">Porta padrão do daemon Tor (127.0.0.1:9050) ou Tor Browser (127.0.0.1:9150).</div></div>
-            <div style="display:flex;gap:8px;align-items:center">
-              <input id="tor-addr" class="inp" value="${esc(s.tor_proxy_addr)}" style="width:165px" />
-              <button class="btn" onclick="send({cmd:'set_setting', key:'tor_proxy_addr', value:document.getElementById('tor-addr').value.trim()}); send({cmd:'test_tor'})">Testar conexão</button>
+            <div style="flex:1;min-width:220px"><div class="setting-name">Endereço do proxy Tor / Ponte SOCKS5</div><div class="setting-desc">Detecta automaticamente Tor Expert/Orbot (127.0.0.1:9050) ou Tor Browser (127.0.0.1:9150).</div></div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <input id="tor-addr" class="inp" value="${esc(s.tor_proxy_addr)}" style="width:155px" />
+              <button class="btn" onclick="send({cmd:'set_setting', key:'tor_proxy_addr', value:document.getElementById('tor-addr').value.trim()}); send({cmd:'test_tor'})">Testar / Conectar</button>
+              <button class="btn" ${tInst.running ? 'disabled' : ''} onclick="send({cmd:'install_tor_engine', url:''})">${tInst.running ? 'Baixando Tor...' : 'Baixar motor Tor'}</button>
               <button class="btn primary" onclick="send({cmd:'new_tab', private:true, tor:true})">Abrir aba Tor</button>
             </div>
           </div>
-          <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(torStatus)}</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:6px">${esc(tInst.running ? tInst.progress_msg : (tInst.error || torStatus))}</div>
         </div>
 
         <div class="card">
@@ -476,7 +528,11 @@
       `;
     }
 
-    const allLangs = ['pt-BR', 'pt', 'en-US', 'en', 'ja', 'es', 'fr', 'de', 'it'];
+    const allLangs = [
+      'pt-BR', 'pt-PT', 'en-US', 'en-GB', 'es', 'es-419', 'fr', 'de', 'it', 'ja', 'ko',
+      'zh-CN', 'zh-TW', 'ru', 'ar', 'hi', 'bn', 'nl', 'pl', 'tr', 'sv', 'no', 'da', 'fi',
+      'uk', 'cs', 'ro', 'hu', 'el', 'he', 'id', 'vi', 'th'
+    ];
     const addOptions = allLangs.filter(l => !s.preferred_languages.includes(l));
     return `
       <div class="card">
@@ -535,7 +591,7 @@
           </select>
         </div>
         <div class="setting-row">
-          <div><div class="setting-name">Limite máximo de abas ativas em RAM</div><div class="setting-desc">Uso atual: ${state.ram_mb} MB (${state.awake_tabs} ativas, ${state.hibernated_tabs} hibernando).</div></div>
+          <div><div class="setting-name">Limite máximo de abas ativas em RAM</div><div class="setting-desc">Uso atual: ${fmtMem(state.ram_mb)} de ${state.total_ram_mb > 0 ? fmtMem(state.total_ram_mb) : '--'} (${state.awake_tabs} ativas, ${state.hibernated_tabs} hibernando).</div></div>
           <select class="sel" onchange="send({cmd:'set_setting', key:'max_awake_tabs', value:Number(this.value)})">
             <option value="2" ${s.max_awake_tabs===2?'selected':''}>2 abas (Ultra leve)</option>
             <option value="4" ${s.max_awake_tabs===4?'selected':''}>4 abas (Equilibrado)</option>
@@ -560,15 +616,41 @@
             <option value="light" ${s.theme==='light'?'selected':''}>Claro Limpo</option>
           </select>
         </div>
+        <div class="setting-row">
+          <div><div class="setting-name">Imagem de fundo da Página Inicial</div><div class="setting-desc">${state.has_home_wallpaper ? 'Imagem personalizada ativa na aba inicial.' : 'Nenhuma imagem definida (fundo sólido do tema).'}</div></div>
+          <div style="display:flex;gap:6px">
+            <button class="btn" onclick="send({cmd:'pick_home_wallpaper'})">${state.has_home_wallpaper ? 'Trocar imagem' : 'Escolher imagem'}</button>
+            ${state.has_home_wallpaper ? `<button class="btn danger" onclick="send({cmd:'clear_home_wallpaper'})">Remover</button>` : ''}
+          </div>
+        </div>
       </div>
     `;
   }
 
+  function fmtClockNow() {
+    return new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+
+  setInterval(() => {
+    const el = document.getElementById('nt-clock');
+    if (el) el.textContent = fmtClockNow();
+  }, 1000);
+
   window.__OBSTRUCT_INTERNAL__ = function(state) {
     LAST_STATE = state;
-    document.documentElement.setAttribute('data-theme', state.theme || 'dark');
+    const theme = state.theme || 'dark';
+    document.documentElement.setAttribute('data-theme', theme);
     const app = document.getElementById('app');
     const page = state.page || 'obstruct://newtab';
+
+    if (page === 'obstruct://newtab' && state.has_home_wallpaper) {
+      const scrim = theme === 'light'
+        ? 'linear-gradient(rgba(244,247,250,0.68), rgba(244,247,250,0.78))'
+        : 'linear-gradient(rgba(11,16,22,0.58), rgba(11,16,22,0.72))';
+      document.body.style.backgroundImage = `${scrim}, url("obstruct://shell/wallpaper?v=${state.home_wallpaper_rev || 1}")`;
+    } else {
+      document.body.style.backgroundImage = '';
+    }
 
     if (page === 'obstruct://newtab') {
       const s = state.settings;
@@ -577,6 +659,7 @@
         <div class="hero">
           <div class="hero-logo">${LOGO_SVG}</div>
           <h1>Obstruct</h1>
+          <div id="nt-clock" class="clock-digital">${fmtClockNow()}</div>
           ${state.is_tor ? '<div class="mode-badge tor">Janela Tor / SOCKS5 • Tráfego isolado</div>' : (state.is_private ? '<div class="mode-badge priv">Sessão Privada • Zero rastros locais</div>' : '')}
         </div>
         <form class="search-box" onsubmit="event.preventDefault(); const q=document.getElementById('nt-q').value.trim(); if(q) send({cmd:'navigate_active', input:q});">
@@ -585,12 +668,13 @@
         </form>
         <div class="stats-grid">
           <div class="stat-card"><div class="stat-val">${s.total_trackers_blocked}</div><div class="stat-lbl">Itens bloqueados</div></div>
-          <div class="stat-card"><div class="stat-val">${state.ram_mb} MB</div><div class="stat-lbl">Memória (${state.hibernated_tabs} aba(s) hibernando)</div></div>
           <div class="stat-card"><div class="stat-val">${s.shield_mode==='off'?'Pausado':(s.shield_mode==='aggressive'?'Agressivo':'Padrão')}</div><div class="stat-lbl">${s.https_only ? 'Escudos + HTTPS obrigatório' : 'Escudos ativos'}</div></div>
         </div>
         <div class="section-head">
           <h2>Acesso Rápido</h2>
-          <div style="display:flex;gap:8px">
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn" onclick="send({cmd:'pick_home_wallpaper'})">${state.has_home_wallpaper ? 'Trocar imagem de fundo' : 'Imagem de fundo'}</button>
+            ${state.has_home_wallpaper ? `<button class="btn danger" onclick="send({cmd:'clear_home_wallpaper'})">Remover fundo</button>` : ''}
             <button class="btn" onclick="send({cmd:'open_internal', page:'obstruct://bookmarks'})">Favoritos</button>
             <button class="btn" onclick="send({cmd:'open_internal', page:'obstruct://settings'})">Configurações</button>
           </div>
@@ -622,21 +706,28 @@
         </div>
       `;
     } else if (page === 'obstruct://speedtest') {
-      const st = state.speed_test || { running: false, stage: 'Pronto para medir sua conexão sem rastreadores.' };
+      const st = state.speed_test || { running: false, stage: 'Pronto para medir por 10 segundos sem rastreadores.', duration_secs: 10, elapsed_secs: 0, progress_pct: 0 };
+      const qLabel = st.signal_quality || '';
+      const qClass = qLabel.includes('Fraca') ? 'danger' : (qLabel === 'Regular' ? 'warn' : '');
       app.innerHTML = `
         ${navHeader(page, 'Teste de Velocidade')}
         <div class="speed-card">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
             <div>
-              <h3 style="font-size:16px;margin-bottom:4px">Medidor Nativo Obstruct</h3>
-              <div style="font-size:12.5px;color:var(--muted)">${esc(st.error || st.stage || 'Pronto para iniciar')}</div>
+              <h3 style="font-size:16px;margin-bottom:4px">Medidor Nativo Obstruct (10 segundos)</h3>
+              <div style="font-size:12.5px;color:var(--muted)">${esc(st.error || st.stage || 'Pronto para iniciar')} ${st.running || st.elapsed_secs > 0 ? `• ${(st.elapsed_secs || 0).toFixed(1)}s / ${st.duration_secs || 10}s` : ''}</div>
             </div>
-            <button class="btn primary" ${st.running ? 'disabled' : ''} onclick="send({cmd:'run_speed_test'})">${st.running ? 'Medindo...' : 'Iniciar teste'}</button>
+            <button class="btn primary" ${st.running ? 'disabled' : ''} onclick="send({cmd:'run_speed_test'})">${st.running ? 'Medindo (10s)...' : 'Iniciar teste (10s)'}</button>
           </div>
+          <div class="prog-track"><div class="prog-fill" style="width:${st.progress_pct || 0}%"></div></div>
           <div class="speed-grid">
             <div class="speed-box">
               <div class="speed-num">${st.ping_ms != null ? st.ping_ms + ' ms' : '--'}</div>
-              <div class="speed-unit">Latência (Ping)</div>
+              <div class="speed-unit">Ping médio</div>
+            </div>
+            <div class="speed-box">
+              <div class="speed-num">${st.jitter_ms != null ? st.jitter_ms + ' ms' : '--'}</div>
+              <div class="speed-unit">Oscilação (Jitter)</div>
             </div>
             <div class="speed-box">
               <div class="speed-num">${st.download_mbps != null ? st.download_mbps.toFixed(1) + ' Mbps' : '--'}</div>
@@ -647,7 +738,13 @@
               <div class="speed-unit">Upload</div>
             </div>
           </div>
-          <div style="font-size:12px;color:var(--muted)">Teste direto via WinHTTP (Cloudflare Speed), sem anúncios e sem scripts de rastreamento.</div>
+          ${st.signal_quality ? `
+            <div class="quality-card ${qClass}">
+              <div class="quality-title">Qualidade média do sinal: ${esc(st.signal_quality)}</div>
+              <div class="quality-desc">${esc(st.signal_summary || '')}</div>
+            </div>
+          ` : ''}
+          <div style="font-size:12px;color:var(--muted);margin-top:12px">Teste contínuo de 10 segundos via WinHTTP (Cloudflare Speed), sem anúncios e sem scripts de rastreamento.</div>
         </div>
       `;
     } else if (page === 'obstruct://bookmarks') {
@@ -702,13 +799,20 @@
       `;
     } else if (page === 'obstruct://blocked' && state.blocked_page) {
       const bp = state.blocked_page;
+      const tInst = state.tor_install || {};
+      const isOnionReq = bp.reason_code === 'onion_requires_tor';
+      const isTorErr = bp.reason_code === 'tor_unavailable' || bp.reason_code === 'tor_nav_failed';
       app.innerHTML = `
         <div class="warn-box">
           <h1>${ICO_WARN} <span>${esc(bp.title)}</span></h1>
           <p>${esc(bp.detail)}</p>
+          ${tInst.running || tInst.error ? `<p style="color:var(--accent-text)">${esc(tInst.error || tInst.progress_msg)}</p>` : ''}
           <div class="warn-url">${esc(bp.target_url)}</div>
           <div style="display:flex;gap:10px;flex-wrap:wrap">
-            <button class="btn primary" onclick="send({cmd:'open_internal', page:'obstruct://newtab'})">Voltar para segurança</button>
+            <button class="btn" onclick="send({cmd:'open_internal', page:'obstruct://newtab'})">Voltar para segurança</button>
+            ${isOnionReq ? `<button class="btn primary" onclick="send({cmd:'open_tor_url', url:'${esc(bp.target_url)}'})">Abrir em janela Tor</button>` : ''}
+            ${isTorErr ? `<button class="btn primary" ${tInst.running ? 'disabled' : ''} onclick="send({cmd:'install_tor_engine', url:'${esc(bp.target_url)}'})">${tInst.running ? 'Baixando e iniciando Tor...' : 'Instalar / Conectar motor Tor automaticamente'}</button>` : ''}
+            ${isTorErr ? `<button class="btn" onclick="send({cmd:'open_tor_url', url:'${esc(bp.target_url)}'})">Tentar novamente</button>` : ''}
             ${bp.allow_override ? `<button class="btn danger" onclick="send({cmd:'allow_http_override', url:'${esc(bp.target_url)}'})">Entendo o risco, continuar mesmo assim</button>` : ''}
           </div>
         </div>

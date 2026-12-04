@@ -1,7 +1,5 @@
 use std::collections::HashSet;
-use std::net::{SocketAddr, TcpStream};
 use std::sync::LazyLock;
-use std::time::Duration;
 use url::Url;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -651,12 +649,15 @@ pub fn has_punycode(host: &str) -> bool {
 }
 
 pub fn resolve_omnibox_input(input: &str, engine: SearchEngine) -> String {
-    let trimmed = input.trim();
+    let mut trimmed = input.trim();
     if trimmed.is_empty() {
         return "obstruct://newtab".to_string();
     }
     if trimmed.starts_with("obstruct://") {
         return trimmed.to_string();
+    }
+    if let Some(rest) = trimmed.strip_prefix("tor://") {
+        trimmed = rest;
     }
 
     let lower = trimmed.to_ascii_lowercase();
@@ -678,14 +679,24 @@ pub fn resolve_omnibox_input(input: &str, engine: SearchEngine) -> String {
                 && !host_part.ends_with('.')));
 
     if looks_like_domain {
-        let base_host = host_part.split(':').next().unwrap_or(host_part);
-        if is_local_host(base_host) || base_host.ends_with(".onion") {
+        let base_host = host_part
+            .split(':')
+            .next()
+            .unwrap_or(host_part)
+            .to_ascii_lowercase();
+        if is_local_host(&base_host) || base_host.ends_with(".onion") {
             return format!("http://{trimmed}");
         }
         return format!("https://{trimmed}");
     }
 
     engine.search_url(trimmed)
+}
+
+pub fn is_onion_url(raw_url: &str) -> bool {
+    extract_host(raw_url)
+        .map(|h| h.ends_with(".onion"))
+        .unwrap_or(false)
 }
 
 pub struct NavigationEvalOpts<'a> {
@@ -787,13 +798,6 @@ pub fn extract_host(raw_url: &str) -> Option<String> {
     Url::parse(raw_url)
         .ok()
         .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
-}
-
-pub fn check_tor_proxy_reachable(addr: &str) -> bool {
-    let Ok(sock_addr) = addr.trim().parse::<SocketAddr>() else {
-        return false;
-    };
-    TcpStream::connect_timeout(&sock_addr, Duration::from_millis(250)).is_ok()
 }
 
 #[cfg(test)]
@@ -926,5 +930,14 @@ mod tests {
         assert!(has_punycode("xn--bnco-7qa.com"));
         assert!(is_dangerous_download("instalador.exe"));
         assert!(!is_dangerous_download("documento.pdf"));
+        assert!(is_onion_url("http://duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion/"));
+        assert_eq!(
+            resolve_omnibox_input("EXAMPLE.ONION/wiki", SearchEngine::DuckDuckGo),
+            "http://EXAMPLE.ONION/wiki"
+        );
+        assert_eq!(
+            resolve_omnibox_input("tor://example.onion", SearchEngine::DuckDuckGo),
+            "http://example.onion"
+        );
     }
 }
