@@ -113,3 +113,9 @@ cargo build --manifest-path installer\Cargo.toml --release
 ```
 
 > Ao distribuir o executável compilado diretamente (`obstruct.exe`), mantenha a `WebView2Loader.dll` (copiada para `target\release\` durante o build) na mesma pasta.
+
+---
+
+## Licença
+
+Distribuído sob a licença **GNU General Public License v3.0**. Veja [`LICENSE`](LICENSE) para mais detalhes.
