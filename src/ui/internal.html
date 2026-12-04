@@ -197,6 +197,7 @@
   const ICO_TOR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7a5 5 0 0 1 0 10"/><path d="M12 10a2 2 0 0 1 0 4"/></svg>';
   const ICO_ACCESS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="2"/><path d="M5 9h14M12 9v6l-3 5M12 15l3 5"/></svg>';
   const ICO_SYS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>';
+  const ICO_APPEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>';
   const ICO_WARN = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>';
 
   function send(obj) { if (window.ipc) window.ipc.postMessage(JSON.stringify(obj)); }
@@ -277,6 +278,99 @@
 
   function renderSettingsSection(state) {
     const s = state.settings;
+    if (SETTINGS_TAB === 'appearance') {
+      return `
+        <div class="card">
+          <h3>Tema e Página Inicial</h3>
+          <div class="setting-row">
+            <div><div class="setting-name">Tema visual</div><div class="setting-desc">Escuro minimalista ou claro limpo.</div></div>
+            <select class="sel" onchange="send({cmd:'set_setting', key:'theme', value:this.value})">
+              <option value="dark" ${s.theme==='dark'?'selected':''}>Escuro Minimalista</option>
+              <option value="light" ${s.theme==='light'?'selected':''}>Claro Limpo</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-name">Papel de parede da Página Inicial</div><div class="setting-desc">${state.has_home_wallpaper ? 'Imagem personalizada ativa (' + esc(s.home_wallpaper_path || 'personalizada') + ').' : 'Nenhuma imagem definida (fundo sólido do tema).'}</div></div>
+            <div style="display:flex;gap:6px">
+              <button class="btn primary" onclick="send({cmd:'pick_home_wallpaper'})">${state.has_home_wallpaper ? 'Trocar imagem' : 'Escolher imagem'}</button>
+              ${state.has_home_wallpaper ? `<button class="btn danger" onclick="send({cmd:'clear_home_wallpaper'})">Remover</button>` : ''}
+            </div>
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-name">Exibir relógio digital na Página Inicial</div><div class="setting-desc">Mostra o horário local em formato digital abaixo do logotipo Obstruct.</div></div>
+            ${sw('show_home_clock', s.show_home_clock !== false)}
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Guias</h3>
+          <div class="setting-row">
+            <div><div class="setting-name">Usar guias verticais</div><div class="setting-desc">Organiza todas as abas abertas em um painel lateral à esquerda.</div></div>
+            ${sw('vertical_tabs', s.vertical_tabs)}
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-name">Desativar função de silenciamento nos ícones de alto-falante das guias</div><div class="setting-desc">Impede que clicar no ícone de áudio silencie a aba.</div></div>
+            ${sw('disable_tab_mute', s.disable_tab_mute)}
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-name">Sempre ocultar o botão de fechar guia</div><div class="setting-desc">Remove o botão × das abas (feche com botão do meio ou Ctrl+W).</div></div>
+            ${sw('always_hide_tab_close', s.always_hide_tab_close)}
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-name">Permitir clique com o botão do meio para fechar abas</div><div class="setting-desc">Clique com o scroll/botão do meio sobre qualquer aba para fechá-la.</div></div>
+            ${sw('middle_click_close_tab', s.middle_click_close_tab !== false)}
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-name">Usar faixa de abas rolável</div><div class="setting-desc">Mantém largura mínima legível e permite rolar horizontalmente quando houver muitas abas.</div></div>
+            ${sw('scrollable_tab_strip', s.scrollable_tab_strip !== false)}
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-name">Largura mínima da aba</div><div class="setting-desc">Define o tamanho mínimo das guias na barra horizontal rolável.</div></div>
+            <select class="sel" onchange="send({cmd:'set_setting', key:'tab_min_width', value:this.value})">
+              <option value="small" ${s.tab_min_width==='small'?'selected':''}>Pequena</option>
+              <option value="normal" ${s.tab_min_width==='normal'?'selected':''}>Normal</option>
+              <option value="large" ${(s.tab_min_width||'large')==='large'?'selected':''}>Grande</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-name">Exibir botões de rolagem na barra horizontal de guias</div><div class="setting-desc">Mostra setas ‹ e › nas extremidades da faixa de abas.</div></div>
+            ${sw('show_tab_scroll_buttons', s.show_tab_scroll_buttons)}
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-name">Modo de posicionamento de cursor sobre uma guia</div><div class="setting-desc">Tipo de prévia exibida ao repousar o cursor em uma aba.</div></div>
+            <select class="sel" onchange="send({cmd:'set_setting', key:'tab_hover_mode', value:this.value})">
+              <option value="card" ${(s.tab_hover_mode||'card')==='card'?'selected':''}>Cartão</option>
+              <option value="tooltip" ${s.tab_hover_mode==='tooltip'?'selected':''}>Dica simples</option>
+              <option value="none" ${s.tab_hover_mode==='none'?'selected':''}>Desativado</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-name">Mostrar o uso da memória no card de visualização ao passar cursor sobre a guia</div><div class="setting-desc">Exibe a memória estimada da aba ao passar o ponteiro do mouse.</div></div>
+            ${sw('show_tab_memory_on_hover', s.show_tab_memory_on_hover !== false)}
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-name">Aparência de guias inativas</div><div class="setting-desc">Um círculo pontilhado aparece ao redor dos ícones de abas inativas ou hibernando.</div></div>
+            ${sw('dim_inactive_tabs', s.dim_inactive_tabs !== false)}
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Barra lateral</h3>
+          <div class="setting-row">
+            <div><div class="setting-name">Exibir Barra Lateral</div><div class="setting-desc">${s.sidebar_mode==='always'?'Sempre visível':(s.sidebar_mode==='hover'?'Aparece ao passar o mouse':'Desativado')}</div></div>
+            <select class="sel" onchange="send({cmd:'set_setting', key:'sidebar_mode', value:this.value})">
+              <option value="always" ${s.sidebar_mode==='always'?'selected':''}>Sempre</option>
+              <option value="hover" ${s.sidebar_mode==='hover'?'selected':''}>Ao passar o mouse</option>
+              <option value="never" ${(!s.sidebar_mode || s.sidebar_mode==='never')?'selected':''}>Nunca</option>
+            </select>
+          </div>
+          <div style="padding-top:8px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:8px">
+            <label class="check-lbl"><input type="radio" name="sb_pos" ${(s.sidebar_position||'right')==='right'?'checked':''} onchange="send({cmd:'set_setting', key:'sidebar_position', value:'right'})"> Mostrar à direita</label>
+            <label class="check-lbl"><input type="radio" name="sb_pos" ${s.sidebar_position==='left'?'checked':''} onchange="send({cmd:'set_setting', key:'sidebar_position', value:'left'})"> Mostrar à esquerda</label>
+          </div>
+        </div>
+      `;
+    }
     if (SETTINGS_TAB === 'privacy') {
       return `
         <div class="card">
@@ -579,9 +673,9 @@
       </div>
 
       <div class="card">
-        <h3>Otimização, Busca e Aparência</h3>
+        <h3>Otimização e Motor de Busca</h3>
         <div class="setting-row">
-          <div><div class="setting-name">Hibernar abas inativas após</div><div class="setting-desc">Libera memória RAM e zera CPU descarregando abas ociosas em segundo plano.</div></div>
+          <div><div class="setting-name">Hibernar abas inativas após</div><div class="setting-desc">Libera memória RAM e zera CPU descarregando abas ociosas em segundo plano (nunca pausa abas com áudio tocando).</div></div>
           <select class="sel" onchange="send({cmd:'set_setting', key:'hibernate_minutes', value:Number(this.value)})">
             <option value="1" ${s.hibernate_minutes===1?'selected':''}>1 minuto</option>
             <option value="3" ${s.hibernate_minutes===3?'selected':''}>3 minutos (Padrão)</option>
@@ -609,20 +703,6 @@
             <option value="google" ${s.search_engine==='google'?'selected':''}>Google</option>
           </select>
         </div>
-        <div class="setting-row">
-          <div><div class="setting-name">Tema visual</div><div class="setting-desc">Escuro minimalista ou claro limpo.</div></div>
-          <select class="sel" onchange="send({cmd:'set_setting', key:'theme', value:this.value})">
-            <option value="dark" ${s.theme==='dark'?'selected':''}>Escuro Minimalista</option>
-            <option value="light" ${s.theme==='light'?'selected':''}>Claro Limpo</option>
-          </select>
-        </div>
-        <div class="setting-row">
-          <div><div class="setting-name">Imagem de fundo da Página Inicial</div><div class="setting-desc">${state.has_home_wallpaper ? 'Imagem personalizada ativa na aba inicial.' : 'Nenhuma imagem definida (fundo sólido do tema).'}</div></div>
-          <div style="display:flex;gap:6px">
-            <button class="btn" onclick="send({cmd:'pick_home_wallpaper'})">${state.has_home_wallpaper ? 'Trocar imagem' : 'Escolher imagem'}</button>
-            ${state.has_home_wallpaper ? `<button class="btn danger" onclick="send({cmd:'clear_home_wallpaper'})">Remover</button>` : ''}
-          </div>
-        </div>
       </div>
     `;
   }
@@ -647,7 +727,7 @@
       const scrim = theme === 'light'
         ? 'linear-gradient(rgba(244,247,250,0.68), rgba(244,247,250,0.78))'
         : 'linear-gradient(rgba(11,16,22,0.58), rgba(11,16,22,0.72))';
-      document.body.style.backgroundImage = `${scrim}, url("obstruct://shell/wallpaper?v=${state.home_wallpaper_rev || 1}")`;
+      document.body.style.backgroundImage = `${scrim}, url("/wallpaper?v=${state.home_wallpaper_rev || 1}")`;
     } else {
       document.body.style.backgroundImage = '';
     }
@@ -659,7 +739,7 @@
         <div class="hero">
           <div class="hero-logo">${LOGO_SVG}</div>
           <h1>Obstruct</h1>
-          <div id="nt-clock" class="clock-digital">${fmtClockNow()}</div>
+          ${s.show_home_clock !== false ? `<div id="nt-clock" class="clock-digital">${fmtClockNow()}</div>` : ''}
           ${state.is_tor ? '<div class="mode-badge tor">Janela Tor / SOCKS5 • Tráfego isolado</div>' : (state.is_private ? '<div class="mode-badge priv">Sessão Privada • Zero rastros locais</div>' : '')}
         </div>
         <form class="search-box" onsubmit="event.preventDefault(); const q=document.getElementById('nt-q').value.trim(); if(q) send({cmd:'navigate_active', input:q});">
@@ -673,8 +753,6 @@
         <div class="section-head">
           <h2>Acesso Rápido</h2>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn" onclick="send({cmd:'pick_home_wallpaper'})">${state.has_home_wallpaper ? 'Trocar imagem de fundo' : 'Imagem de fundo'}</button>
-            ${state.has_home_wallpaper ? `<button class="btn danger" onclick="send({cmd:'clear_home_wallpaper'})">Remover fundo</button>` : ''}
             <button class="btn" onclick="send({cmd:'open_internal', page:'obstruct://bookmarks'})">Favoritos</button>
             <button class="btn" onclick="send({cmd:'open_internal', page:'obstruct://settings'})">Configurações</button>
           </div>
@@ -690,6 +768,7 @@
       `;
     } else if (page === 'obstruct://settings') {
       const tabs = [
+        ['appearance', ICO_APPEAR, 'Aparência e customização'],
         ['privacy', ICO_PRIVACY, 'Privacidade e segurança'],
         ['shields', ICO_SHIELD, 'Escudos e mídia social'],
         ['tor', ICO_TOR, 'Tor e coleta zero'],

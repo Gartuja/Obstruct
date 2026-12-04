@@ -13,6 +13,37 @@ pub enum AppTheme {
     Light,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabWidthMode {
+    Small,
+    Normal,
+    Large,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabHoverMode {
+    Card,
+    Tooltip,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarMode {
+    Always,
+    Hover,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarPosition {
+    Right,
+    Left,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -83,6 +114,21 @@ pub struct Settings {
     pub theme: AppTheme,
     pub total_trackers_blocked: u64,
     pub home_wallpaper_path: Option<String>,
+    pub show_home_clock: bool,
+
+    // Aparência e Customização — Guias e Barra Lateral
+    pub vertical_tabs: bool,
+    pub disable_tab_mute: bool,
+    pub always_hide_tab_close: bool,
+    pub middle_click_close_tab: bool,
+    pub scrollable_tab_strip: bool,
+    pub tab_min_width: TabWidthMode,
+    pub show_tab_scroll_buttons: bool,
+    pub tab_hover_mode: TabHoverMode,
+    pub show_tab_memory_on_hover: bool,
+    pub dim_inactive_tabs: bool,
+    pub sidebar_mode: SidebarMode,
+    pub sidebar_position: SidebarPosition,
 }
 
 impl Default for Settings {
@@ -153,6 +199,20 @@ impl Default for Settings {
             theme: AppTheme::Dark,
             total_trackers_blocked: 0,
             home_wallpaper_path: None,
+            show_home_clock: true,
+
+            vertical_tabs: false,
+            disable_tab_mute: false,
+            always_hide_tab_close: false,
+            middle_click_close_tab: true,
+            scrollable_tab_strip: true,
+            tab_min_width: TabWidthMode::Large,
+            show_tab_scroll_buttons: false,
+            tab_hover_mode: TabHoverMode::Card,
+            show_tab_memory_on_hover: true,
+            dim_inactive_tabs: true,
+            sidebar_mode: SidebarMode::Never,
+            sidebar_position: SidebarPosition::Right,
         }
     }
 }
@@ -380,6 +440,9 @@ pub struct TabSnapshot {
     pub site_block_scripts: bool,
     pub site_forget_on_close: bool,
     pub is_bookmarked: bool,
+    pub is_playing_audio: bool,
+    pub is_muted: bool,
+    pub approx_ram_mb: u64,
 }
 
 pub struct TabRuntime {
@@ -391,6 +454,8 @@ pub struct TabRuntime {
     pub is_tor: bool,
     pub is_loading: bool,
     pub is_hibernated: bool,
+    pub is_playing_audio: bool,
+    pub is_muted: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub blocked_count: u64,
@@ -422,6 +487,8 @@ impl TabRuntime {
             is_tor,
             is_loading: !is_internal,
             is_hibernated: false,
+            is_playing_audio: false,
+            is_muted: false,
             can_go_back: false,
             can_go_forward: false,
             blocked_count: 0,
@@ -468,7 +535,13 @@ impl TabRuntime {
         }
     }
 
-    pub fn snapshot(&self, bookmarks: &[Bookmark], global_block_scripts: bool, global_forget: bool) -> TabSnapshot {
+    pub fn snapshot(
+        &self,
+        bookmarks: &[Bookmark],
+        global_block_scripts: bool,
+        global_forget: bool,
+        approx_ram_mb: u64,
+    ) -> TabSnapshot {
         let is_bookmarked = !self.url.starts_with("obstruct://")
             && bookmarks.iter().any(|b| b.url == self.url);
         TabSnapshot {
@@ -492,6 +565,9 @@ impl TabRuntime {
             site_block_scripts: self.site_block_scripts || global_block_scripts,
             site_forget_on_close: self.site_forget_on_close || global_forget,
             is_bookmarked,
+            is_playing_audio: self.is_playing_audio,
+            is_muted: self.is_muted,
+            approx_ram_mb,
         }
     }
 }

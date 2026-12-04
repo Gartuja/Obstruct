@@ -71,44 +71,66 @@
 
   .tab-row {
     height: 38px; background: var(--bg-bar); display: flex; align-items: center;
-    padding: 4px 8px 0 8px; gap: 6px; border-bottom: 1px solid var(--border);
+    padding: 4px 6px 0 8px; gap: 6px; border-bottom: 1px solid var(--border);
+    -webkit-user-select: none; user-select: none;
   }
 
   .tabs-scroll {
-    display: flex; align-items: flex-end; flex: 1; gap: 4px;
+    display: flex; align-items: flex-end; flex: 1; min-width: 0; gap: 4px;
     overflow-x: auto; overflow-y: hidden; height: 100%; scrollbar-width: none;
   }
+  .tabs-scroll.nowrap { overflow-x: hidden; }
   .tabs-scroll::-webkit-scrollbar { display: none; }
 
   .tab {
-    height: 32px; min-width: 118px; max-width: 205px; flex: 0 1 200px;
+    height: 32px; min-width: 118px; max-width: 215px; flex: 0 1 200px;
     border-radius: 8px 8px 0 0; padding: 0 8px 0 10px;
-    display: flex; align-items: center; gap: 7px;
+    display: flex; align-items: center; gap: 6px;
     background: var(--bg-tab); color: var(--text-muted);
     cursor: pointer; border: 1px solid transparent; border-bottom: none;
   }
+  .tabs-scroll.nowrap .tab { flex: 1 1 0; min-width: 48px; max-width: 215px; }
+  .tab.min-small { min-width: 96px; }
+  .tab.min-normal { min-width: 140px; }
+  .tab.min-large { min-width: 185px; }
   .tab:hover { background: var(--bg-tab-hover); color: var(--text-main); }
   .tab.active {
     background: var(--bg-nav); color: var(--text-main);
     border-color: var(--border); box-shadow: 0 2px 0 var(--bg-nav);
   }
   .tab.hibernated { opacity: 0.68; }
-  .tab-icon { width: 15px; height: 15px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; }
-  .tab-icon img { width: 14px; height: 14px; border-radius: 3px; object-fit: contain; }
-  .tab-icon svg { width: 14px; height: 14px; }
-  .tab-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; }
+  .tab.dimmed { opacity: 0.78; }
+  .tab-icon { width: 17px; height: 17px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; }
+  .tab-icon.inactive-ring { border: 1.5px dotted var(--text-muted); padding: 1.5px; }
+  .tab-icon img { width: 13px; height: 13px; border-radius: 3px; object-fit: contain; }
+  .tab-icon svg { width: 13px; height: 13px; }
+  .tab-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; }
   .tab-badge { font-size: 10px; padding: 1px 5px; border-radius: 4px; flex-shrink: 0; font-weight: 600; }
+  .tab-audio { width: 18px; height: 18px; border-radius: 5px; color: var(--accent-text); flex-shrink: 0; }
+  .tab-audio:hover { background: var(--bg-tab-hover); }
+  .tab-audio svg { width: 13px; height: 13px; }
   .tab-close { width: 18px; height: 18px; border-radius: 5px; font-size: 13px; opacity: 0.55; flex-shrink: 0; }
   .tab:hover .tab-close, .tab.active .tab-close { opacity: 0.85; }
   .tab-close:hover { background: rgba(239, 68, 68, 0.22); color: #f87171; opacity: 1; }
+
+  .tab-scroll-btn {
+    width: 24px; height: 26px; border-radius: 6px; color: var(--text-muted);
+    margin-bottom: 3px; flex-shrink: 0;
+  }
+  .tab-scroll-btn:hover { background: var(--bg-tab-hover); color: var(--text-main); }
+  .tab-scroll-btn.hidden { display: none; }
 
   .new-tab-inline {
     width: 27px; height: 27px; border-radius: 7px; color: var(--text-muted);
     margin-bottom: 3px; flex-shrink: 0;
   }
   .new-tab-inline:hover { background: var(--bg-tab-hover); color: var(--text-main); }
+  .brand-vtabs {
+    display: inline-flex; align-items: center; gap: 7px; padding: 0 6px 3px 4px;
+    font-size: 12.5px; font-weight: 600; color: var(--text-main);
+  }
 
-  .tab-actions { display: flex; align-items: center; gap: 4px; padding-bottom: 3px; flex-shrink: 0; }
+  .tab-actions { display: flex; align-items: center; gap: 6px; padding-bottom: 3px; flex-shrink: 0; }
   .eco-pill {
     height: 26px; padding: 0 10px; border-radius: 999px;
     background: var(--bg-pill); border: 1px solid var(--border);
@@ -116,6 +138,15 @@
   }
   .eco-pill:hover { background: var(--accent-soft); color: var(--accent-text); border-color: rgba(16, 185, 129, 0.35); }
   .eco-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+
+  .win-btns { display: inline-flex; align-items: center; gap: 1px; margin-left: 2px; }
+  .win-btn {
+    width: 34px; height: 28px; border-radius: 6px; color: var(--text-muted);
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .win-btn:hover { background: var(--bg-tab-hover); color: var(--text-main); }
+  .win-btn.close:hover { background: #dc2626; color: #ffffff; }
+  .win-btn svg { width: 13px; height: 13px; }
 
   .nav-row {
     height: 48px; background: var(--bg-nav); display: flex; align-items: center;
@@ -201,13 +232,30 @@
 </head>
 <body>
 <div class="shell">
-  <div class="tab-row">
+  <div id="tab-row" class="tab-row">
+    <button id="btn-scroll-left" class="tab-scroll-btn hidden" title="Rolar abas à esquerda" onclick="document.getElementById('tabs').scrollBy({left:-180,behavior:'smooth'})">
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
     <div id="tabs" class="tabs-scroll"></div>
+    <button id="btn-scroll-right" class="tab-scroll-btn hidden" title="Rolar abas à direita" onclick="document.getElementById('tabs').scrollBy({left:180,behavior:'smooth'})">
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+    </button>
     <div class="tab-actions">
       <button id="eco-pill" class="eco-pill" title="Hibernar abas inativas para economizar memória (Ctrl+Shift+E)" onclick="send({cmd:'hibernate_inactive'})">
         <span class="eco-dot"></span>
         <span id="eco-text">-- MB • Eco</span>
       </button>
+      <div class="win-btns">
+        <button class="win-btn" title="Minimizar" onclick="send({cmd:'win_minimize'})">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg>
+        </button>
+        <button class="win-btn" title="Maximizar / Restaurar" onclick="send({cmd:'win_toggle_maximize'})">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg>
+        </button>
+        <button class="win-btn close" title="Fechar Obstruct" onclick="send({cmd:'win_close'})">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
     </div>
   </div>
 
@@ -327,9 +375,22 @@
   omnibox.addEventListener('focus', () => setTimeout(() => omnibox.select(), 0));
   window.focusOmnibox = function() { omnibox.focus(); omnibox.select(); };
 
+  const tabRow = document.getElementById('tab-row');
+  tabRow.addEventListener('mousedown', (e) => {
+    if (e.button === 0 && !e.target.closest('.tab, button, input')) {
+      send({ cmd: 'drag_window' });
+    }
+  });
+  tabRow.addEventListener('dblclick', (e) => {
+    if (!e.target.closest('.tab, button, input')) {
+      send({ cmd: 'win_toggle_maximize' });
+    }
+  });
+
   function esc(str) {
     return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
   }
+  function hostOf(u) { try { return new URL(u).hostname; } catch { return u; } }
 
   const ICON_SHIELD = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z"/></svg>';
   const ICON_LOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
@@ -343,6 +404,7 @@
   }
 
   window.__OBSTRUCT_CHROME__ = function(state) {
+    const s = state.settings;
     document.documentElement.setAttribute('data-theme', state.theme || 'dark');
 
     const asleep = state.hibernated_tabs || 0;
@@ -359,50 +421,103 @@
       : `${ramSummary} • Eco`;
 
     const tabsEl = document.getElementById('tabs');
+    const scrollLeftBtn = document.getElementById('btn-scroll-left');
+    const scrollRightBtn = document.getElementById('btn-scroll-right');
     tabsEl.innerHTML = '';
+    tabsEl.className = 'tabs-scroll' + (s.scrollable_tab_strip === false ? ' nowrap' : '');
     const activeTab = state.tabs.find(t => t.id === state.active_tab_id) || state.tabs[0];
 
-    for (const tab of state.tabs) {
-      const div = document.createElement('div');
-      div.className = 'tab' + (tab.id === state.active_tab_id ? ' active' : '') + (tab.is_hibernated ? ' hibernated' : '');
-      div.title = tab.is_hibernated ? `${tab.title} (Hibernando — clique para reabrir)` : tab.title;
-      div.onclick = (e) => { if (!e.target.closest('.tab-close')) send({ cmd: 'switch_tab', id: tab.id }); };
+    if (s.vertical_tabs) {
+      scrollLeftBtn.classList.add('hidden');
+      scrollRightBtn.classList.add('hidden');
+      const brand = document.createElement('div');
+      brand.className = 'brand-vtabs';
+      brand.innerHTML = '<span>Obstruct</span><button class="new-tab-inline" title="Nova aba (Ctrl+T)" onclick="send({cmd:\'new_tab\', private:false, tor:false})"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>';
+      tabsEl.appendChild(brand);
+    } else {
+      const showScrollBtns = !!s.show_tab_scroll_buttons && s.scrollable_tab_strip !== false;
+      scrollLeftBtn.classList.toggle('hidden', !showScrollBtns);
+      scrollRightBtn.classList.toggle('hidden', !showScrollBtns);
+      const widthCls = s.scrollable_tab_strip === false ? '' : (' min-' + (s.tab_min_width || 'large'));
 
-      let iconHtml = '';
-      if (tab.is_loading) {
-        iconHtml = '<span class="spin"></span>';
-      } else if (tab.is_hibernated) {
-        iconHtml = ICON_MOON;
-      } else if (tab.is_tor) {
-        iconHtml = '<svg style="color:var(--tor)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/></svg>';
-      } else if (tab.is_private) {
-        iconHtml = '<svg style="color:var(--priv)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z"/></svg>';
-      } else if (tab.favicon && tab.url && !tab.url.startsWith('obstruct://')) {
-        iconHtml = `<img src="${esc(tab.favicon)}" onerror="this.style.display='none'" alt="" />`;
-      } else {
-        iconHtml = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>';
+      for (const tab of state.tabs) {
+        const isAct = tab.id === state.active_tab_id;
+        const inactiveRing = s.dim_inactive_tabs !== false && (!isAct || tab.is_hibernated);
+        const div = document.createElement('div');
+        div.className = 'tab' + widthCls + (isAct ? ' active' : '') + (tab.is_hibernated ? ' hibernated' : (inactiveRing ? ' dimmed' : ''));
+
+        if (s.tab_hover_mode === 'none') {
+          div.title = '';
+        } else if (s.tab_hover_mode === 'tooltip') {
+          div.title = tab.title;
+        } else {
+          let tip = `${tab.title}\n${hostOf(tab.url)}`;
+          if (s.show_tab_memory_on_hover !== false) {
+            tip += `\nMemória: ${tab.is_hibernated ? '0 MB (Hibernando)' : '~' + (tab.approx_ram_mb || 0) + ' MB'}`;
+          }
+          div.title = tip;
+        }
+
+        div.onmousedown = (e) => {
+          if (e.button === 1 && s.middle_click_close_tab !== false) {
+            e.preventDefault();
+            send({ cmd: 'close_tab', id: tab.id });
+          }
+        };
+        div.onclick = (e) => {
+          if (!e.target.closest('.tab-close') && !e.target.closest('.tab-audio')) {
+            send({ cmd: 'switch_tab', id: tab.id });
+          }
+        };
+
+        let iconHtml = '';
+        if (tab.is_loading) {
+          iconHtml = '<span class="spin"></span>';
+        } else if (tab.is_hibernated) {
+          iconHtml = ICON_MOON;
+        } else if (tab.is_tor) {
+          iconHtml = '<svg style="color:var(--tor)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/></svg>';
+        } else if (tab.is_private) {
+          iconHtml = '<svg style="color:var(--priv)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z"/></svg>';
+        } else if (tab.favicon && tab.url && !tab.url.startsWith('obstruct://')) {
+          iconHtml = `<img src="${esc(tab.favicon)}" onerror="this.style.display='none'" alt="" />`;
+        } else {
+          iconHtml = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>';
+        }
+
+        const badge = tab.is_tor
+          ? '<span class="tab-badge" style="background:var(--tor-soft);color:var(--tor)">Tor</span>'
+          : (tab.is_private ? '<span class="tab-badge" style="background:var(--priv-soft);color:var(--priv)">Priv</span>' : '');
+
+        const audioBtn = (tab.is_playing_audio || tab.is_muted)
+          ? `<button class="tab-audio" title="${s.disable_tab_mute ? 'Reproduzindo áudio' : (tab.is_muted ? 'Reativar áudio da guia' : 'Silenciar guia')}" onclick="event.stopPropagation(); ${s.disable_tab_mute ? '' : `send({cmd:'toggle_tab_mute', id:${tab.id}})`}">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${tab.is_muted ? '<path d="M11 5L6 9H2v6h4l5 4V5zM23 9l-6 6M17 9l6 6"/>' : '<path d="M11 5L6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a9 9 0 0 1 0 14"/>'}</svg>
+            </button>`
+          : '';
+
+        const closeTitle = state.tabs.length <= 1 ? 'Fechar janela (Ctrl+W)' : 'Fechar aba (Ctrl+W)';
+        const closeBtn = s.always_hide_tab_close
+          ? ''
+          : `<button class="tab-close" title="${closeTitle}" onclick="event.stopPropagation(); send({cmd:'close_tab', id:${tab.id}})">×</button>`;
+
+        div.innerHTML = `
+          <span class="tab-icon ${inactiveRing ? 'inactive-ring' : ''}">${iconHtml}</span>
+          <span class="tab-title">${esc(tab.title || 'Página Inicial')}</span>
+          ${badge}
+          ${audioBtn}
+          ${closeBtn}
+        `;
+        tabsEl.appendChild(div);
       }
 
-      const badge = tab.is_tor
-        ? '<span class="tab-badge" style="background:var(--tor-soft);color:var(--tor)">Tor</span>'
-        : (tab.is_private ? '<span class="tab-badge" style="background:var(--priv-soft);color:var(--priv)">Priv</span>' : '');
-
-      div.innerHTML = `
-        <span class="tab-icon">${iconHtml}</span>
-        <span class="tab-title">${esc(tab.title || 'Página Inicial')}</span>
-        ${badge}
-        <button class="tab-close" title="Fechar aba (Ctrl+W)" onclick="event.stopPropagation(); send({cmd:'close_tab', id:${tab.id}})">×</button>
-      `;
-      tabsEl.appendChild(div);
+      // Add + button directly next to the last open tab
+      const addBtn = document.createElement('button');
+      addBtn.className = 'new-tab-inline';
+      addBtn.title = 'Nova aba (Ctrl+T)';
+      addBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
+      addBtn.onclick = () => send({ cmd: 'new_tab', private: false, tor: false });
+      tabsEl.appendChild(addBtn);
     }
-
-    // Add + button directly next to the last open tab
-    const addBtn = document.createElement('button');
-    addBtn.className = 'new-tab-inline';
-    addBtn.title = 'Nova aba (Ctrl+T)';
-    addBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
-    addBtn.onclick = () => send({ cmd: 'new_tab', private: false, tor: false });
-    tabsEl.appendChild(addBtn);
 
     if (activeTab) {
       document.getElementById('btn-back').disabled = !activeTab.can_go_back;

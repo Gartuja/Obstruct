@@ -28,11 +28,12 @@ As versões compiladas para Windows 64-bit (<strong>Instalador</strong> e <stron
 - **Guia Anônima e Abas Tor / SOCKS5**: botões dedicados na barra superior para isolar cookies/sessão ou rotear abas via Tor/SOCKS5. Links `.onion` abrem em janelas Tor com detecção automática de proxy (`9050`/`9150`), inicialização automática de `tor.exe` local ou instalação assistida do motor oficial Tor.
 
 ### Interface Limpa e Ferramentas Integradas
-- **Layout direto**: guia inicial identificada como *Página Inicial*, botão `+` ao lado das abas abertas, acesso rápido a *Guia Anônima*, *Tor*, *Downloads*, *Favoritos* e *Configurações*, sem emojis ou poluição visual.
-- **Página Inicial personalizável**: relógio digital local abaixo do nome, suporte a **imagem de fundo escolhida pelo usuário**, cartões limpos de bloqueio/proteção e idiomas preferidos padrão em Português e Inglês (com ampla lista opcional em Configurações).
-- **Uso de RAM e Modo Eco na barra**: mostra a memória usada pelo navegador em relação à RAM total do computador e permite hibernar abas inativas com um clique (`Ctrl+Shift+E`).
+- **Janela limpa sem barra superior separada**: controles de minimizar, maximizar e fechar integrados à direita da barra de guias; fechar a última guia encerra o navegador diretamente.
+- **Aparência e customização (em Configurações)**: escolha de tema (Escuro/Claro), papel de parede na Página Inicial, relógio digital local, guias verticais ou horizontais roláveis, largura mínima das guias, ocultamento do botão fechar, clique do meio para fechar, modo de prévia ao passar o cursor (com memória por guia), silenciamento por guia e barra lateral posicionável à esquerda ou direita (sempre visível ou ao passar o mouse).
+- **Áudio contínuo em segundo plano**: guias reproduzindo música ou vídeos (como YouTube) continuam tocando sem interrupção ao alternar de guia.
+- **Uso de RAM e Modo Eco na barra**: mostra a memória usada pelo navegador em relação à RAM total do computador e permite hibernar abas inativas ociosas (`Ctrl+Shift+E`).
 - **Teste de Velocidade de 10 segundos (`obstruct://speedtest`)**: disponível em *Escudos > Ações Rápidas*, executa medição contínua por 10 segundos (Ping médio, Jitter, Download e Upload) e exibe um resumo da qualidade média do sinal, sem anúncios ou scripts de rastreamento.
-- **Páginas internas**: `obstruct://newtab`, `obstruct://speedtest`, `obstruct://bookmarks`, `obstruct://downloads`, `obstruct://history` e `obstruct://settings`, com **Tema Escuro** e **Tema Claro**.
+- **Páginas internas**: `obstruct://newtab`, `obstruct://speedtest`, `obstruct://bookmarks`, `obstruct://downloads`, `obstruct://history` e `obstruct://settings`.
 
 ---
 

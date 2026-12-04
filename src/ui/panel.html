@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<style>
+  :root {
+    --bg: #0f161f;
+    --bg-card: #161f2b;
+    --bg-hover: rgba(255, 255, 255, 0.06);
+    --bg-active: #1b2634;
+    --border: rgba(255, 255, 255, 0.08);
+    --text: #e6edf3;
+    --muted: #8b9bb0;
+    --accent: #10b981;
+    --accent-soft: rgba(16, 185, 129, 0.14);
+    --accent-text: #5eead4;
+    --priv: #a78bfa;
+    --tor: #fb923c;
+  }
+  html[data-theme="light"] {
+    --bg: #eef2f6;
+    --bg-card: #ffffff;
+    --bg-hover: rgba(15, 23, 42, 0.06);
+    --bg-active: #ffffff;
+    --border: rgba(15, 23, 42, 0.1);
+    --text: #0f172a;
+    --muted: #475569;
+    --accent: #059669;
+    --accent-soft: rgba(5, 150, 105, 0.12);
+    --accent-text: #047857;
+    --priv: #7c3aed;
+    --tor: #c2410c;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    user-select: none;
+  }
+  .panel { display: flex; width: 100%; height: 100%; }
+  .rail {
+    width: 48px; flex-shrink: 0; height: 100%;
+    display: flex; flex-direction: column; align-items: center;
+    padding: 8px 4px; gap: 6px; background: var(--bg);
+    border-color: var(--border);
+  }
+  .rail.left { border-right: 1px solid var(--border); }
+  .rail.right { border-left: 1px solid var(--border); }
+  .rail.peek { width: 100%; padding: 8px 2px; opacity: 0.45; }
+  .rail.peek:hover { opacity: 1; }
+  .rail-btn {
+    width: 34px; height: 34px; border-radius: 8px;
+    border: none; background: transparent; color: var(--muted);
+    display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  }
+  .rail-btn:hover { background: var(--bg-hover); color: var(--text); }
+  .rail-btn svg { width: 17px; height: 17px; }
+  .rail-spacer { flex: 1; }
+
+  .vtabs {
+    flex: 1; min-width: 0; height: 100%;
+    display: flex; flex-direction: column;
+    padding: 8px 6px; gap: 5px;
+    border-right: 1px solid var(--border);
+    background: var(--bg);
+  }
+  .vtabs-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 6px; }
+  .vtabs-title { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .vtabs-add {
+    height: 26px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--bg-card); color: var(--text); font-size: 12px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 4px;
+  }
+  .vtabs-add:hover { border-color: var(--accent); color: var(--accent-text); }
+  .vtabs-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+  .vtab {
+    display: flex; align-items: center; gap: 7px; height: 32px;
+    padding: 0 8px; border-radius: 8px; cursor: pointer; font-size: 12px; color: var(--muted);
+  }
+  .vtab:hover { background: var(--bg-hover); color: var(--text); }
+  .vtab.active { background: var(--bg-active); color: var(--text); font-weight: 500; box-shadow: inset 0 0 0 1px var(--border); }
+  .vtab.dimmed { opacity: 0.72; }
+  .vtab-ico {
+    width: 18px; height: 18px; border-radius: 999px; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .vtab-ico.inactive-ring { border: 1.5px dotted var(--muted); padding: 2px; }
+  .vtab-ico img { width: 14px; height: 14px; border-radius: 3px; }
+  .vtab-ico svg { width: 13px; height: 13px; }
+  .vtab-txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vtab-audio, .vtab-close {
+    width: 20px; height: 20px; border-radius: 5px; border: none; background: transparent;
+    color: var(--muted); display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+    flex-shrink: 0;
+  }
+  .vtab-audio:hover, .vtab-close:hover { background: var(--bg-hover); color: var(--text); }
+  .vtab-audio svg { width: 13px; height: 13px; color: var(--accent-text); }
+</style>
+</head>
+<body>
+<div id="root" class="panel"></div>
+
+<script>
+  const SIDE = new URLSearchParams(location.search).get('side') || 'left';
+  function send(obj) { if (window.ipc) window.ipc.postMessage(JSON.stringify(obj)); }
+  function esc(str) { return String(str || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+  function hostOf(u) { try { return new URL(u).hostname; } catch { return u; } }
+
+  let hoverTimer = null;
+  document.addEventListener('mouseenter', () => {
+    if (hoverTimer) clearTimeout(hoverTimer);
+    send({ cmd: 'set_sidebar_hovered', hovered: true });
+  });
+  document.addEventListener('mouseleave', () => {
+    if (hoverTimer) clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(() => send({ cmd: 'set_sidebar_hovered', hovered: false }), 160);
+  });
+
+  function renderSidebarRail(s, posClass, collapsedPeek) {
+    return `
+      <div class="rail ${posClass} ${collapsedPeek ? 'peek' : ''}">
+        <button class="rail-btn" title="Favoritos" onclick="send({cmd:'open_internal', page:'obstruct://bookmarks'})">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+        </button>
+        <button class="rail-btn" title="Downloads (Ctrl+J)" onclick="send({cmd:'open_internal', page:'obstruct://downloads'})">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>
+        </button>
+        <button class="rail-btn" title="Histórico (Ctrl+H)" onclick="send({cmd:'open_internal', page:'obstruct://history'})">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        </button>
+        <button class="rail-btn" title="Teste de Velocidade" onclick="send({cmd:'open_speed_test'})">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 14l4-4"/><path d="M4.93 19.07a10 10 0 1 1 14.14 0"/></svg>
+        </button>
+        <button class="rail-btn" title="Nova guia anônima" onclick="send({cmd:'new_tab', private:true, tor:false})">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h18"/><path d="M6 12l2-6h8l2 6"/><circle cx="8.5" cy="16.5" r="2.5"/><circle cx="15.5" cy="16.5" r="2.5"/></svg>
+        </button>
+        <button class="rail-btn" title="Nova aba Tor" onclick="send({cmd:'new_tab', private:true, tor:true})">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7a5 5 0 0 1 0 10"/><path d="M12 10a2 2 0 0 1 0 4"/></svg>
+        </button>
+        <div class="rail-spacer"></div>
+        <button class="rail-btn" title="Configurações" onclick="send({cmd:'open_internal', page:'obstruct://settings'})">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
+        </button>
+      </div>
+    `;
+  }
+
+  function renderVerticalTabs(state) {
+    const s = state.settings;
+    const rows = state.tabs.map(t => {
+      const isAct = t.id === state.active_tab_id;
+      const inactiveRing = s.dim_inactive_tabs && (!isAct || t.is_hibernated);
+      let ico = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/></svg>';
+      if (t.is_tor) ico = '<svg style="color:var(--tor)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/></svg>';
+      else if (t.is_private) ico = '<svg style="color:var(--priv)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z"/></svg>';
+      else if (t.favicon && t.url && !t.url.startsWith('obstruct://')) ico = `<img src="${esc(t.favicon)}" onerror="this.style.display='none'" alt="">`;
+
+      const audioHtml = (t.is_playing_audio || t.is_muted)
+        ? `<button class="vtab-audio" title="${s.disable_tab_mute ? 'Reproduzindo áudio' : (t.is_muted ? 'Reativar áudio' : 'Silenciar guia')}" onclick="event.stopPropagation(); ${s.disable_tab_mute ? '' : `send({cmd:'toggle_tab_mute', id:${t.id}})`}">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${t.is_muted ? '<path d="M11 5L6 9H2v6h4l5 4V5zM23 9l-6 6M17 9l6 6"/>' : '<path d="M11 5L6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M19 5a9 9 0 0 1 0 14"/>'}</svg>
+          </button>`
+        : '';
+
+      const closeHtml = s.always_hide_tab_close ? '' : `<button class="vtab-close" title="Fechar" onclick="event.stopPropagation(); send({cmd:'close_tab', id:${t.id}})">×</button>`;
+      let tip = '';
+      if (s.tab_hover_mode === 'card') {
+        tip = `${t.title}\n${hostOf(t.url)}`;
+        if (s.show_tab_memory_on_hover) tip += `\nMemória: ${t.is_hibernated ? '0 MB (Hibernando)' : '~' + t.approx_ram_mb + ' MB'}`;
+      } else if (s.tab_hover_mode === 'tooltip') {
+        tip = t.title;
+      }
+
+      return `
+        <div class="vtab ${isAct ? 'active' : ''} ${inactiveRing ? 'dimmed' : ''}"
+             title="${esc(tip)}"
+             onmousedown="if(event.button===1 && ${!!s.middle_click_close_tab}){ event.preventDefault(); send({cmd:'close_tab', id:${t.id}}); }"
+             onclick="if(!event.target.closest('.vtab-close') && !event.target.closest('.vtab-audio')) send({cmd:'switch_tab', id:${t.id}})">
+          <span class="vtab-ico ${inactiveRing ? 'inactive-ring' : ''}">${ico}</span>
+          <span class="vtab-txt">${esc(t.title || 'Página Inicial')}</span>
+          ${audioHtml}
+          ${closeHtml}
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <div class="vtabs">
+        <div class="vtabs-head">
+          <span class="vtabs-title">Guias (${state.tabs.length})</span>
+          <button class="vtabs-add" onclick="send({cmd:'new_tab', private:false, tor:false})">+ Nova guia</button>
+        </div>
+        <div class="vtabs-list">${rows}</div>
+      </div>
+    `;
+  }
+
+  window.__OBSTRUCT_PANEL__ = function(state) {
+    document.documentElement.setAttribute('data-theme', state.theme || 'dark');
+    const s = state.settings;
+    const showSidebarHere = s.sidebar_mode !== 'never' && s.sidebar_position === SIDE;
+    const collapsedPeek = s.sidebar_mode === 'hover' && !state.sidebar_hovered;
+
+    let html = '';
+    if (SIDE === 'left') {
+      if (showSidebarHere) html += renderSidebarRail(s, 'left', collapsedPeek && !s.vertical_tabs);
+      if (s.vertical_tabs) html += renderVerticalTabs(state);
+    } else if (showSidebarHere) {
+      html += renderSidebarRail(s, 'right', collapsedPeek);
+    }
+    document.getElementById('root').innerHTML = html;
+  };
+</script>
+</body>
+</html>

@@ -17,7 +17,8 @@ use crate::speedtest::SpeedTestState;
 use crate::tor::{TorInstallState, TorProcessGuard};
 use crate::state::{
     AppTheme, BlockedPageData, Bookmark, DownloadEntry, DownloadPrompt, PermissionPrompt,
-    PersistentStore, PopupPrompt, TabRuntime, TabSnapshot, internal_page_title,
+    PersistentStore, PopupPrompt, SidebarMode, SidebarPosition, TabHoverMode, TabRuntime,
+    TabSnapshot, TabWidthMode, internal_page_title,
 };
 use crate::webview_ext::{BrowserEvent, ShieldPolicy, ShortcutAction};
 use serde::{Deserialize, Serialize};
@@ -44,7 +45,7 @@ use wry::{
     MemoryUsageLevel, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, Rect,
     ScrollBarStyle, Theme as WryTheme, WebContext, WebView, WebViewBuilder,
     WebViewBuilderExtWindows, WebViewExtWindows,
-    dpi::{LogicalPosition as WryLogicalPosition, LogicalSize as WryLogicalSize},
+    dpi::{PhysicalPosition as WryPhysicalPosition, PhysicalSize as WryPhysicalSize},
 };
 
 const BASE_CHROME_HEIGHT: u32 = 86;
@@ -184,6 +185,16 @@ enum UiCommand {
     RunSpeedTest,
     PickHomeWallpaper,
     ClearHomeWallpaper,
+    DragWindow,
+    WinMinimize,
+    WinToggleMaximize,
+    WinClose,
+    ToggleTabMute {
+        id: u64,
+    },
+    SetSidebarHovered {
+        hovered: bool,
+    },
 }
 
 #[derive(Serialize)]
@@ -237,12 +248,17 @@ struct BrowserApp {
     pending_tor_url: Option<(u64, String)>,
     chrome_webview: WebView,
     internal_webview: WebView,
+    left_panel_webview: Option<WebView>,
+    right_panel_webview: Option<WebView>,
     proxy: EventLoopProxy<BrowserEvent>,
     start_instant: Instant,
 
     store: PersistentStore,
     wallpaper_path_shared: Arc<RwLock<Option<PathBuf>>>,
     home_wallpaper_rev: u64,
+    sidebar_hovered: bool,
+    should_exit: bool,
+    tick_count: u64,
     tabs: Vec<TabRuntime>,
     active_tab_id: u64,
     next_tab_id: u64,
@@ -293,42 +309,145 @@ impl BrowserApp {
         h
     }
 
-    fn logical_window_size(&self) -> (u32, u32) {
-        let size = self
-            .window
-            .inner_size()
-            .to_logical::<u32>(self.window.scale_factor());
-        (size.width.max(320), size.height.max(240))
+    fn scaled_px(&self, logical: u32) -> i32 {
+        (logical as f64 * self.window.scale_factor()).round().max(0.0) as i32
     }
 
-    fn chrome_rect(&self) -> Rect {
-        let (w, _) = self.logical_window_size();
-        Rect {
-            position: WryLogicalPosition::new(0, 0).into(),
-            size: WryLogicalSize::new(w, self.current_chrome_height()).into(),
+    fn panel_logical_widths(&self) -> (u32, u32) {
+        let s = &self.store.settings;
+        let rail_w = if s.sidebar_mode == SidebarMode::Always || self.sidebar_hovered {
+            48
+        } else {
+            10
+        };
+        let has_left_rail =
+            s.sidebar_mode != SidebarMode::Never && s.sidebar_position == SidebarPosition::Left;
+        let has_right_rail =
+            s.sidebar_mode != SidebarMode::Never && s.sidebar_position == SidebarPosition::Right;
+        let vtabs_w = if s.vertical_tabs { 226 } else { 0 };
+        let left_l = (if has_left_rail { rail_w } else { 0 }) + vtabs_w;
+        let right_l = if has_right_rail { rail_w } else { 0 };
+        (left_l, right_l)
+    }
+
+    fn compute_rects(&self) -> (Rect, Rect, Rect, Rect, i32, i32) {
+        let win = self.window.inner_size();
+        let win_w = (win.width as i32).max(320);
+        let win_h = (win.height as i32).max(240);
+        let chrome_h = self.scaled_px(self.current_chrome_height()).min(win_h - 80).max(40);
+        let body_h = (win_h - chrome_h).max(80);
+        let (left_l, right_l) = self.panel_logical_widths();
+        let mut left_w = if left_l > 0 { self.scaled_px(left_l) } else { 0 };
+        let mut right_w = if right_l > 0 { self.scaled_px(right_l) } else { 0 };
+        if left_w + right_w > win_w - 200 {
+            left_w = left_w.min((win_w - 200).max(0));
+            right_w = right_w.min((win_w - 200 - left_w).max(0));
         }
+        let content_w = (win_w - left_w - right_w).max(120);
+
+        let chrome_rect = Rect {
+            position: WryPhysicalPosition::new(0, 0).into(),
+            size: WryPhysicalSize::new(win_w as u32, chrome_h as u32).into(),
+        };
+        let left_rect = Rect {
+            position: WryPhysicalPosition::new(0, chrome_h).into(),
+            size: WryPhysicalSize::new(left_w.max(0) as u32, body_h as u32).into(),
+        };
+        let right_rect = Rect {
+            position: WryPhysicalPosition::new(win_w - right_w, chrome_h).into(),
+            size: WryPhysicalSize::new(right_w.max(0) as u32, body_h as u32).into(),
+        };
+        let content_rect = Rect {
+            position: WryPhysicalPosition::new(left_w, chrome_h).into(),
+            size: WryPhysicalSize::new(content_w as u32, body_h as u32).into(),
+        };
+        (chrome_rect, left_rect, right_rect, content_rect, left_w, right_w)
     }
 
     fn content_rect(&self) -> Rect {
-        let (w, h) = self.logical_window_size();
-        let top = self.current_chrome_height();
-        let content_h = h.saturating_sub(top).max(120);
-        Rect {
-            position: WryLogicalPosition::new(0, top).into(),
-            size: WryLogicalSize::new(w, content_h).into(),
-        }
+        self.compute_rects().3
     }
 
-    fn relayout(&self) {
-        let c_rect = self.chrome_rect();
-        let body_rect = self.content_rect();
-        let _ = self.chrome_webview.set_bounds(c_rect);
+    fn spawn_side_panel(&self, side: &str, bounds: Rect) -> Option<WebView> {
+        let wp_shared = self.wallpaper_path_shared.clone();
+        let proxy_ipc = self.proxy.clone();
+        let proxy_load = self.proxy.clone();
+        let wry_theme = if self.store.settings.theme == AppTheme::Dark {
+            WryTheme::Dark
+        } else {
+            WryTheme::Light
+        };
+        let url = format!("obstruct://shell/panel.html?side={side}");
+        let wv = WebViewBuilder::new()
+            .with_environment(self.shared_env.clone())
+            .with_theme(wry_theme)
+            .with_scroll_bar_style(ScrollBarStyle::FluentOverlay)
+            .with_profile_name("obstruct_shell")
+            .with_https_scheme(true)
+            .with_bounds(bounds)
+            .with_custom_protocol("obstruct".to_string(), move |_id, req| {
+                let wp_guard = wp_shared.read().ok().and_then(|g| g.clone());
+                let (mime, body) = ui::serve_shell_asset(req.uri().path(), wp_guard.as_deref());
+                Response::builder()
+                    .header("Content-Type", mime)
+                    .body(Cow::Owned(body))
+                    .unwrap()
+            })
+            .with_navigation_handler(|uri| {
+                uri.starts_with("https://obstruct.") || uri.starts_with("obstruct://")
+            })
+            .with_ipc_handler(move |req| {
+                let uri = req.uri().to_string();
+                if uri.starts_with("https://obstruct.") || uri.starts_with("obstruct://") {
+                    let _ = proxy_ipc.send_event(BrowserEvent::IpcChrome(req.into_body()));
+                }
+            })
+            .with_on_page_load_handler(move |ev, _| {
+                if matches!(ev, PageLoadEvent::Finished) {
+                    let _ = proxy_load.send_event(BrowserEvent::PanelLoaded);
+                }
+            })
+            .with_url(&url)
+            .build_as_child(&self.window)
+            .ok()?;
+        webview_ext::configure_shell_webview(&wv, self.proxy.clone());
+        Some(wv)
+    }
+
+    fn sync_panels_and_relayout(&mut self) {
+        let (chrome_rect, left_rect, right_rect, body_rect, left_w, right_w) = self.compute_rects();
+
+        if left_w > 0 && self.left_panel_webview.is_none() {
+            self.left_panel_webview = self.spawn_side_panel("left", left_rect);
+        } else if left_w == 0 && self.left_panel_webview.is_some() {
+            self.left_panel_webview = None;
+        }
+
+        if right_w > 0 && self.right_panel_webview.is_none() {
+            self.right_panel_webview = self.spawn_side_panel("right", right_rect);
+        } else if right_w == 0 && self.right_panel_webview.is_some() {
+            self.right_panel_webview = None;
+        }
+
+        let _ = self.chrome_webview.set_bounds(chrome_rect);
         let _ = self.internal_webview.set_bounds(body_rect);
+        if let Some(lp) = &self.left_panel_webview {
+            let _ = lp.set_bounds(left_rect);
+            let _ = lp.set_visible(true);
+        }
+        if let Some(rp) = &self.right_panel_webview {
+            let _ = rp.set_bounds(right_rect);
+            let _ = rp.set_visible(true);
+        }
         if let Some(tab) = self.active_tab() {
             if let Some(wv) = &tab.webview {
                 let _ = wv.set_bounds(body_rect);
             }
         }
+    }
+
+    fn relayout(&mut self) {
+        self.sync_panels_and_relayout();
     }
 
     fn apply_theme_and_recall_to_window(&self) {
@@ -356,6 +475,12 @@ impl BrowserApp {
         };
         let _ = self.chrome_webview.set_theme(wry_theme);
         let _ = self.internal_webview.set_theme(wry_theme);
+        if let Some(lp) = &self.left_panel_webview {
+            let _ = lp.set_theme(wry_theme);
+        }
+        if let Some(rp) = &self.right_panel_webview {
+            let _ = rp.set_theme(wry_theme);
+        }
         for tab in &self.tabs {
             if let Some(wv) = &tab.webview {
                 let _ = wv.set_theme(wry_theme);
@@ -451,18 +576,30 @@ impl BrowserApp {
 
     fn push_ui_state(&self) {
         let (awake_tabs, hibernated_tabs) = self.awake_and_hibernated_counts();
+        let per_awake_ram = if awake_tabs > 0 {
+            (self.ram_mb / (awake_tabs as u64 + 1)).max(18)
+        } else {
+            0
+        };
+        let snapshots: Vec<TabSnapshot> = self
+            .tabs
+            .iter()
+            .map(|t| {
+                let tab_ram = if t.webview.is_some() {
+                    per_awake_ram
+                } else {
+                    0
+                };
+                t.snapshot(
+                    &self.store.bookmarks,
+                    self.store.settings.block_scripts,
+                    self.store.settings.forget_site_on_close,
+                    tab_ram,
+                )
+            })
+            .collect();
+
         if self.chrome_ready {
-            let snapshots: Vec<TabSnapshot> = self
-                .tabs
-                .iter()
-                .map(|t| {
-                    t.snapshot(
-                        &self.store.bookmarks,
-                        self.store.settings.block_scripts,
-                        self.store.settings.forget_site_on_close,
-                    )
-                })
-                .collect();
             let payload = ChromePayload {
                 theme: self.store.settings.theme,
                 ram_mb: self.ram_mb,
@@ -471,7 +608,7 @@ impl BrowserApp {
                 hibernated_tabs,
                 total_blocked: self.store.settings.total_trackers_blocked,
                 active_tab_id: self.active_tab_id,
-                tabs: snapshots,
+                tabs: snapshots.clone(),
                 drawer_open: self.drawer_open,
                 permission_prompt: self.permission_prompt.as_ref().map(|(p, _)| p.clone()),
                 popup_prompt: self.popup_prompt.clone(),
@@ -483,6 +620,23 @@ impl BrowserApp {
             if let Ok(json) = serde_json::to_string(&payload) {
                 let js = format!("window.__OBSTRUCT_CHROME__ && window.__OBSTRUCT_CHROME__({json});");
                 let _ = self.chrome_webview.evaluate_script(&js);
+            }
+        }
+
+        if self.left_panel_webview.is_some() || self.right_panel_webview.is_some() {
+            let panel_payload = serde_json::json!({
+                "theme": self.store.settings.theme,
+                "active_tab_id": self.active_tab_id,
+                "tabs": snapshots,
+                "settings": self.store.settings,
+                "sidebar_hovered": self.sidebar_hovered,
+            });
+            let js = format!("window.__OBSTRUCT_PANEL__ && window.__OBSTRUCT_PANEL__({panel_payload});");
+            if let Some(lp) = &self.left_panel_webview {
+                let _ = lp.evaluate_script(&js);
+            }
+            if let Some(rp) = &self.right_panel_webview {
+                let _ = rp.evaluate_script(&js);
             }
         }
 
@@ -541,8 +695,13 @@ impl BrowserApp {
             for tab in &self.tabs {
                 if let Some(wv) = &tab.webview {
                     let _ = wv.set_visible(false);
-                    let _ = wv.set_memory_usage_level(MemoryUsageLevel::Low);
-                    webview_ext::suspend_webview(wv);
+                    if tab.is_playing_audio || webview_ext::is_webview_playing_audio(wv) {
+                        // Keep playing audio in background without suspending renderer
+                        let _ = wv.set_memory_usage_level(MemoryUsageLevel::Normal);
+                    } else {
+                        let _ = wv.set_memory_usage_level(MemoryUsageLevel::Low);
+                        webview_ext::suspend_webview(wv);
+                    }
                 }
             }
         } else {
@@ -559,8 +718,12 @@ impl BrowserApp {
                         let _ = wv.set_visible(true);
                     } else {
                         let _ = wv.set_visible(false);
-                        let _ = wv.set_memory_usage_level(MemoryUsageLevel::Low);
-                        webview_ext::suspend_webview(wv);
+                        if tab.is_playing_audio || webview_ext::is_webview_playing_audio(wv) {
+                            let _ = wv.set_memory_usage_level(MemoryUsageLevel::Normal);
+                        } else {
+                            let _ = wv.set_memory_usage_level(MemoryUsageLevel::Low);
+                            webview_ext::suspend_webview(wv);
+                        }
                     }
                 }
             }
@@ -1174,7 +1337,7 @@ impl BrowserApp {
         }
 
         if self.tabs.len() <= 1 {
-            self.navigate_tab(id, "obstruct://newtab");
+            self.should_exit = true;
             return;
         }
         let Some(pos) = self.tabs.iter().position(|t| t.id == id) else {
@@ -1182,6 +1345,7 @@ impl BrowserApp {
         };
         let was_active = self.active_tab_id == id;
         self.tabs.remove(pos);
+        memory::trim_tree_working_sets();
         if was_active {
             let next_pos = pos.min(self.tabs.len() - 1);
             self.active_tab_id = self.tabs[next_pos].id;
@@ -1197,10 +1361,17 @@ impl BrowserApp {
             return;
         }
         if let Some(tab) = self.tab_mut(id) {
+            if let Some(wv) = &tab.webview {
+                if tab.is_playing_audio || webview_ext::is_webview_playing_audio(wv) {
+                    return;
+                }
+            }
             if tab.webview.is_some() && !tab.url.starts_with("obstruct://") {
                 tab.webview = None;
                 tab.is_hibernated = true;
                 tab.is_loading = false;
+                tab.is_playing_audio = false;
+                memory::trim_tree_working_sets();
             }
         }
     }
@@ -1245,7 +1416,15 @@ impl BrowserApp {
             let oldest = self
                 .tabs
                 .iter()
-                .filter(|t| t.id != active_id && t.webview.is_some())
+                .filter(|t| {
+                    t.id != active_id
+                        && t.webview.is_some()
+                        && !t.is_playing_audio
+                        && t.webview
+                            .as_ref()
+                            .map(|wv| !webview_ext::is_webview_playing_audio(wv))
+                            .unwrap_or(true)
+                })
                 .min_by_key(|t| t.last_active_secs)
                 .map(|t| t.id);
             if let Some(oid) = oldest {
@@ -1257,6 +1436,10 @@ impl BrowserApp {
     }
 
     fn handle_tick(&mut self) {
+        self.tick_count = self.tick_count.wrapping_add(1);
+        if self.tick_count % 6 == 0 {
+            memory::trim_tree_working_sets();
+        }
         self.ram_mb = memory::measure_browser_tree_ram_mb();
 
         // Check clipboard copy confirmation (only while Obstruct window has focus)
@@ -1292,6 +1475,11 @@ impl BrowserApp {
                     t.id != active_id
                         && t.webview.is_some()
                         && !t.url.starts_with("obstruct://")
+                        && !t.is_playing_audio
+                        && t.webview
+                            .as_ref()
+                            .map(|wv| !webview_ext::is_webview_playing_audio(wv))
+                            .unwrap_or(true)
                         && now.saturating_sub(t.last_active_secs) >= cutoff
                 })
                 .map(|t| t.id)
@@ -1502,10 +1690,28 @@ impl BrowserApp {
                     "show_downloads_on_complete" => {
                         s.show_downloads_on_complete = !s.show_downloads_on_complete
                     }
+                    "show_home_clock" => s.show_home_clock = !s.show_home_clock,
+                    "vertical_tabs" => {
+                        s.vertical_tabs = !s.vertical_tabs;
+                    }
+                    "disable_tab_mute" => s.disable_tab_mute = !s.disable_tab_mute,
+                    "always_hide_tab_close" => s.always_hide_tab_close = !s.always_hide_tab_close,
+                    "middle_click_close_tab" => {
+                        s.middle_click_close_tab = !s.middle_click_close_tab
+                    }
+                    "scrollable_tab_strip" => s.scrollable_tab_strip = !s.scrollable_tab_strip,
+                    "show_tab_scroll_buttons" => {
+                        s.show_tab_scroll_buttons = !s.show_tab_scroll_buttons
+                    }
+                    "show_tab_memory_on_hover" => {
+                        s.show_tab_memory_on_hover = !s.show_tab_memory_on_hover
+                    }
+                    "dim_inactive_tabs" => s.dim_inactive_tabs = !s.dim_inactive_tabs,
                     _ => {}
                 }
                 self.store.save();
                 self.sync_policies();
+                self.relayout();
                 self.push_ui_state();
             }
             UiCommand::SetSetting { key, value } => {
@@ -1562,10 +1768,32 @@ impl BrowserApp {
                             self.apply_theme_and_recall_to_window();
                         }
                     }
+                    "tab_min_width" => {
+                        if let Ok(w) = serde_json::from_value::<TabWidthMode>(value) {
+                            self.store.settings.tab_min_width = w;
+                        }
+                    }
+                    "tab_hover_mode" => {
+                        if let Ok(m) = serde_json::from_value::<TabHoverMode>(value) {
+                            self.store.settings.tab_hover_mode = m;
+                        }
+                    }
+                    "sidebar_mode" => {
+                        if let Ok(sm) = serde_json::from_value::<SidebarMode>(value) {
+                            self.store.settings.sidebar_mode = sm;
+                            self.sidebar_hovered = false;
+                        }
+                    }
+                    "sidebar_position" => {
+                        if let Ok(sp) = serde_json::from_value::<SidebarPosition>(value) {
+                            self.store.settings.sidebar_position = sp;
+                        }
+                    }
                     _ => {}
                 }
                 self.store.save();
                 self.sync_policies();
+                self.relayout();
                 self.push_ui_state();
             }
             UiCommand::HibernateInactive => self.hibernate_all_inactive(),
@@ -1680,16 +1908,14 @@ impl BrowserApp {
             }
             UiCommand::PickDownloadDir => {
                 let cur = PathBuf::from(&self.store.settings.download_dir);
-                if let Some(dir) = rfd::FileDialog::new()
-                    .set_parent(&self.window)
-                    .set_directory(&cur)
-                    .pick_folder()
-                {
-                    self.store.settings.download_dir = dir.to_string_lossy().to_string();
-                    self.store.save();
-                    self.sync_policies();
-                    self.push_ui_state();
-                }
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let chosen = rfd::FileDialog::new()
+                        .set_title("Escolha a pasta padrão de downloads")
+                        .set_directory(&cur)
+                        .pick_folder();
+                    let _ = proxy.send_event(BrowserEvent::DownloadDirPicked(chosen));
+                });
             }
             UiCommand::AddLanguage { lang } => {
                 if !self.store.settings.preferred_languages.contains(&lang) {
@@ -1787,30 +2013,17 @@ impl BrowserApp {
                 }
             }
             UiCommand::PickHomeWallpaper => {
-                if let Some(src) = rfd::FileDialog::new()
-                    .set_title("Escolha uma imagem de fundo para a Página Inicial")
-                    .add_filter("Imagens", &["png", "jpg", "jpeg", "webp", "bmp", "gif"])
-                    .pick_file()
-                {
-                    let ext = src
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .map(|s| s.to_ascii_lowercase())
-                        .unwrap_or_else(|| "jpg".to_string());
-                    let filename = format!("wallpaper.{ext}");
-                    let data_dir = PersistentStore::data_dir();
-                    let _ = std::fs::create_dir_all(&data_dir);
-                    let dest = data_dir.join(&filename);
-                    if std::fs::copy(&src, &dest).is_ok() {
-                        self.store.settings.home_wallpaper_path = Some(filename);
-                        self.store.save();
-                        if let Ok(mut wp) = self.wallpaper_path_shared.write() {
-                            *wp = Some(dest);
-                        }
-                        self.home_wallpaper_rev += 1;
-                        self.push_ui_state();
-                    }
-                }
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let chosen = rfd::FileDialog::new()
+                        .set_title("Escolha uma imagem de fundo para a Página Inicial")
+                        .add_filter(
+                            "Imagens",
+                            &["png", "jpg", "jpeg", "jfif", "webp", "bmp", "gif"],
+                        )
+                        .pick_file();
+                    let _ = proxy.send_event(BrowserEvent::WallpaperPicked(chosen));
+                });
             }
             UiCommand::ClearHomeWallpaper => {
                 if let Some(old_path) = self
@@ -1825,6 +2038,40 @@ impl BrowserApp {
                 self.store.save();
                 self.home_wallpaper_rev += 1;
                 self.push_ui_state();
+            }
+            UiCommand::DragWindow => {
+                let _ = self.window.drag_window();
+            }
+            UiCommand::WinMinimize => {
+                self.window.set_minimized(true);
+            }
+            UiCommand::WinToggleMaximize => {
+                let max = self.window.is_maximized();
+                self.window.set_maximized(!max);
+            }
+            UiCommand::WinClose => {
+                self.should_exit = true;
+            }
+            UiCommand::ToggleTabMute { id } => {
+                if !self.store.settings.disable_tab_mute {
+                    if let Some(tab) = self.tab_mut(id) {
+                        let new_muted = !tab.is_muted;
+                        tab.is_muted = new_muted;
+                        if let Some(wv) = &tab.webview {
+                            webview_ext::set_webview_muted(wv, new_muted);
+                        }
+                    }
+                    self.push_ui_state();
+                }
+            }
+            UiCommand::SetSidebarHovered { hovered } => {
+                if self.store.settings.sidebar_mode == SidebarMode::Hover
+                    && self.sidebar_hovered != hovered
+                {
+                    self.sidebar_hovered = hovered;
+                    self.relayout();
+                    self.push_ui_state();
+                }
             }
         }
     }
@@ -2238,12 +2485,68 @@ impl BrowserApp {
             BrowserEvent::Shortcut(act) => self.handle_shortcut(act),
             BrowserEvent::ChromeLoaded => {
                 self.chrome_ready = true;
+                self.relayout();
                 self.push_ui_state();
             }
             BrowserEvent::InternalLoaded => {
                 self.internal_ready = true;
+                self.relayout();
+                memory::trim_tree_working_sets();
                 self.push_ui_state();
             }
+            BrowserEvent::PanelLoaded => {
+                self.push_ui_state();
+            }
+            BrowserEvent::TabAudioChanged {
+                tab_id,
+                is_playing,
+                is_muted,
+            } => {
+                if let Some(tab) = self.tab_mut(tab_id) {
+                    tab.is_playing_audio = is_playing;
+                    tab.is_muted = is_muted;
+                }
+                self.push_ui_state();
+            }
+            BrowserEvent::WallpaperPicked(Some(src)) => {
+                if let Some(old_path) = self
+                    .wallpaper_path_shared
+                    .write()
+                    .ok()
+                    .and_then(|mut wp| wp.take())
+                {
+                    let _ = std::fs::remove_file(old_path);
+                }
+                let ext = src
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_else(|| "jpg".to_string());
+                let filename = format!("wallpaper.{ext}");
+                let data_dir = PersistentStore::data_dir();
+                let _ = std::fs::create_dir_all(&data_dir);
+                let dest = data_dir.join(&filename);
+                if std::fs::copy(&src, &dest).is_ok() {
+                    self.store.settings.home_wallpaper_path = Some(filename);
+                    self.store.save();
+                    if let Ok(mut wp) = self.wallpaper_path_shared.write() {
+                        *wp = Some(dest);
+                    }
+                    self.home_wallpaper_rev += 1;
+                    self.push_ui_state();
+                } else {
+                    self.set_notice("Não foi possível copiar a imagem selecionada.".to_string());
+                    self.push_ui_state();
+                }
+            }
+            BrowserEvent::WallpaperPicked(None) => {}
+            BrowserEvent::DownloadDirPicked(Some(dir)) => {
+                self.store.settings.download_dir = dir.to_string_lossy().to_string();
+                self.store.save();
+                self.sync_policies();
+                self.push_ui_state();
+            }
+            BrowserEvent::DownloadDirPicked(None) => {}
             BrowserEvent::SpeedTestUpdated(st) => {
                 self.speed_test = st;
                 self.push_ui_state();
@@ -2369,6 +2672,8 @@ fn main() -> wry::Result<()> {
 
     let window = WindowBuilder::new()
         .with_title("Obstruct")
+        .with_decorations(false)
+        .with_resizable(true)
         .with_inner_size(LogicalSize::new(1240, 820))
         .with_min_inner_size(LogicalSize::new(720, 520))
         .with_window_icon(win_icon)
@@ -2377,9 +2682,8 @@ fn main() -> wry::Result<()> {
         .build(&event_loop)
         .expect("Falha ao criar janela principal");
 
-    let initial_size = window
-        .inner_size()
-        .to_logical::<u32>(window.scale_factor());
+    let phys_size = window.inner_size();
+    let chrome_phys_h = (BASE_CHROME_HEIGHT as f64 * window.scale_factor()).round() as u32;
 
     let mut web_ctx = WebContext::new(Some(webview_dir));
     let wry_theme = if store.settings.theme == AppTheme::Dark {
@@ -2389,7 +2693,7 @@ fn main() -> wry::Result<()> {
     };
 
     let mut browser_args = format!(
-        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,InterestCohort,Floc,PrivacySandboxAdsAPIs,OptimizationHints,MediaRouter,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,HeavyAdIntervention,AutofillServerCommunication,MetricsReporting,TranslateUI --enable-features=QuickIntensiveWakeUpThrottlingAfterLoading --enable-low-end-device-mode --disk-cache-size=10485760 --media-cache-size=5242880 --disable-gpu-shader-disk-cache --disable-background-networking --disable-component-update --disable-sync --disable-breakpad --disable-domain-reliability --no-pings --disable-extensions --renderer-process-limit=2 --js-flags=--optimize-for-size --webrtc-ip-handling-policy={} --process-per-site",
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,InterestCohort,Floc,PrivacySandboxAdsAPIs,OptimizationHints,MediaRouter,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,HeavyAdIntervention,AutofillServerCommunication,MetricsReporting,TranslateUI --enable-features=QuickIntensiveWakeUpThrottlingAfterLoading,UseEcoQoSForBackgroundProcess --disk-cache-size=10485760 --media-cache-size=5242880 --disable-background-networking --disable-component-update --disable-sync --disable-breakpad --disable-domain-reliability --no-pings --disable-extensions --renderer-process-limit=2 --js-flags=--optimize-for-size --webrtc-ip-handling-policy={} --process-per-site",
         store.settings.webrtc_policy.flag_value()
     );
     if !store.settings.speech_recognition_local {
@@ -2413,8 +2717,8 @@ fn main() -> wry::Result<()> {
         .with_profile_name("obstruct_shell")
         .with_https_scheme(true)
         .with_bounds(Rect {
-            position: WryLogicalPosition::new(0, 0).into(),
-            size: WryLogicalSize::new(initial_size.width, BASE_CHROME_HEIGHT).into(),
+            position: WryPhysicalPosition::new(0, 0).into(),
+            size: WryPhysicalSize::new(phys_size.width.max(320), chrome_phys_h).into(),
         })
         .with_custom_protocol("obstruct".to_string(), move |_id, req| {
             let wp_guard = wp_chrome.read().ok().and_then(|g| g.clone());
@@ -2453,10 +2757,10 @@ fn main() -> wry::Result<()> {
         .with_profile_name("obstruct_shell")
         .with_https_scheme(true)
         .with_bounds(Rect {
-            position: WryLogicalPosition::new(0, BASE_CHROME_HEIGHT).into(),
-            size: WryLogicalSize::new(
-                initial_size.width,
-                initial_size.height.saturating_sub(BASE_CHROME_HEIGHT),
+            position: WryPhysicalPosition::new(0, chrome_phys_h as i32).into(),
+            size: WryPhysicalSize::new(
+                phys_size.width.max(320),
+                phys_size.height.saturating_sub(chrome_phys_h).max(120),
             )
             .into(),
         })
@@ -2509,11 +2813,16 @@ fn main() -> wry::Result<()> {
         pending_tor_url: None,
         chrome_webview,
         internal_webview,
+        left_panel_webview: None,
+        right_panel_webview: None,
         proxy: proxy.clone(),
         start_instant: Instant::now(),
         store,
         wallpaper_path_shared,
         home_wallpaper_rev: 1,
+        sidebar_hovered: false,
+        should_exit: false,
+        tick_count: 0,
         tabs: vec![initial_tab],
         active_tab_id: 1,
         next_tab_id: 1,
@@ -2577,6 +2886,12 @@ fn main() -> wry::Result<()> {
                 }
             }
             Event::WindowEvent {
+                event: WindowEvent::ScaleFactorChanged { .. },
+                ..
+            } => {
+                app.relayout();
+            }
+            Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
@@ -2590,6 +2905,16 @@ fn main() -> wry::Result<()> {
             }
             Event::UserEvent(browser_event) => {
                 app.handle_event(browser_event);
+                if app.should_exit {
+                    if app.store.settings.clear_on_exit {
+                        app.clear_browsing_data(true, true, true, false);
+                    } else {
+                        app.store.save();
+                    }
+                    app.tor_guard.kill();
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
                 if smoke_test {
                     if app.chrome_ready && app.internal_ready && !smoke_tested_tab {
                         smoke_tested_tab = true;

@@ -6,9 +6,11 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
-    FaviconChangedEventHandler, HistoryChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
-    NavigationCompletedEventHandler, ServerCertificateErrorDetectedEventHandler,
-    TrySuspendCompletedHandler, WebResourceRequestedEventHandler, take_pwstr, wait_with_pump,
+    FaviconChangedEventHandler, HistoryChangedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
+    LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
+    ServerCertificateErrorDetectedEventHandler, TrySuspendCompletedHandler,
+    WebResourceRequestedEventHandler, take_pwstr, wait_with_pump,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
@@ -182,8 +184,16 @@ pub enum BrowserEvent {
     Shortcut(ShortcutAction),
     SpeedTestUpdated(crate::speedtest::SpeedTestState),
     TorInstallUpdated(crate::tor::TorInstallState),
+    TabAudioChanged {
+        tab_id: u64,
+        is_playing: bool,
+        is_muted: bool,
+    },
+    WallpaperPicked(Option<std::path::PathBuf>),
+    DownloadDirPicked(Option<std::path::PathBuf>),
     ChromeLoaded,
     InternalLoaded,
+    PanelLoaded,
     Tick,
 }
 
@@ -366,6 +376,28 @@ pub fn resume_webview(webview: &wry::WebView) {
             if wv3.IsSuspended(&mut suspended).is_ok() && suspended.as_bool() {
                 let _ = wv3.Resume();
             }
+        }
+    }
+}
+
+pub fn is_webview_playing_audio(webview: &wry::WebView) -> bool {
+    let icore = webview.webview();
+    unsafe {
+        if let Ok(wv8) = icore.cast::<ICoreWebView2_8>() {
+            let mut playing = BOOL::default();
+            if wv8.IsDocumentPlayingAudio(&mut playing).is_ok() {
+                return playing.as_bool();
+            }
+        }
+    }
+    false
+}
+
+pub fn set_webview_muted(webview: &wry::WebView, muted: bool) {
+    let icore = webview.webview();
+    unsafe {
+        if let Ok(wv8) = icore.cast::<ICoreWebView2_8>() {
+            let _ = wv8.SetIsMuted(muted);
         }
     }
 }
@@ -779,6 +811,51 @@ pub fn configure_tab_webview(
                     Ok(())
                 })),
                 &mut token,
+            );
+        }
+
+        // Audio playback and mute status tracking (protects background audio from suspension)
+        if let Ok(wv8) = icore.cast::<ICoreWebView2_8>() {
+            let mut tok1 = 0i64;
+            let proxy_aud = proxy.clone();
+            let _ = wv8.add_IsDocumentPlayingAudioChanged(
+                &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |wv, _| {
+                    let Some(wv) = wv else { return Ok(()) };
+                    if let Ok(w8) = wv.cast::<ICoreWebView2_8>() {
+                        let mut playing = BOOL::default();
+                        let mut muted = BOOL::default();
+                        let _ = w8.IsDocumentPlayingAudio(&mut playing);
+                        let _ = w8.IsMuted(&mut muted);
+                        let _ = proxy_aud.send_event(BrowserEvent::TabAudioChanged {
+                            tab_id,
+                            is_playing: playing.as_bool(),
+                            is_muted: muted.as_bool(),
+                        });
+                    }
+                    Ok(())
+                })),
+                &mut tok1,
+            );
+
+            let mut tok2 = 0i64;
+            let proxy_mut = proxy.clone();
+            let _ = wv8.add_IsMutedChanged(
+                &IsMutedChangedEventHandler::create(Box::new(move |wv, _| {
+                    let Some(wv) = wv else { return Ok(()) };
+                    if let Ok(w8) = wv.cast::<ICoreWebView2_8>() {
+                        let mut playing = BOOL::default();
+                        let mut muted = BOOL::default();
+                        let _ = w8.IsDocumentPlayingAudio(&mut playing);
+                        let _ = w8.IsMuted(&mut muted);
+                        let _ = proxy_mut.send_event(BrowserEvent::TabAudioChanged {
+                            tab_id,
+                            is_playing: playing.as_bool(),
+                            is_muted: muted.as_bool(),
+                        });
+                    }
+                    Ok(())
+                })),
+                &mut tok2,
             );
         }
     }
