@@ -20,7 +20,6 @@
 - **Bloqueio ao Windows Recall**: aplica na janela principal (configurável) para impedir capturas automáticas de tela pelo sistema.
 - **Proteção de Navegação e Downloads**: detecção de domínios internacionais suspeitos (Punycode), bloqueio de esquemas externos silenciosos, confirmação para pop-ups e bloqueio preventivo de arquivos executáveis potencialmente perigosos.
 - **Guia Anônima e Abas Tor / SOCKS5**: botões dedicados na barra superior para isolar cookies/sessão ou rotear abas via proxy local Tor/SOCKS5, com bloqueio opcional de endereços `.onion` fora de janelas Tor.
-- 
 ### Interface Limpa e Ferramentas Integradas
 - **Layout direto**: guia inicial identificada como *Página Inicial*, botão `+` posicionado logo ao lado das abas abertas, acesso rápido a *Guia Anônima*, *Tor*, *Downloads*, *Favoritos* e *Configurações*, sem emojis ou poluição visual.
 - **Teste de Velocidade Nativo (`obstruct://speedtest`)**: disponível em *Escudos > Ações Rápidas*, mede Latência (Ping), Download e Upload diretamente via WinHTTP HTTPS (`speed.cloudflare.com`), livre de anúncios ou scripts de rastreamento.
