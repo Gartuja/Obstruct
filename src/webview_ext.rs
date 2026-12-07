@@ -13,6 +13,7 @@ use webview2_com::{
     WebResourceRequestedEventHandler, take_pwstr, wait_with_pump,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 use wry::WebViewExtWindows;
 
@@ -202,9 +203,10 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
     let lang_fp = policy.block_lang_fingerprint;
     let send_dnt = policy.send_dnt;
     let block_all_cookies = policy.cookie_policy == CookiePolicy::BlockAll;
-    let cosmetic = policy.shield_mode == ShieldMode::Aggressive;
+    let cosmetic = policy.shield_mode != ShieldMode::Off;
     let focus_ring = policy.focus_highlight;
     let caret = policy.caret_browsing;
+    let paused_json = serde_json::to_string(&policy.paused_hosts).unwrap_or_else(|_| "[]".into());
     let langs_json = if lang_fp {
         "[\"en-US\",\"en\"]".to_string()
     } else if policy.preferred_languages.is_empty() {
@@ -234,8 +236,82 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
       cosmetic: {cosmetic},
       focusRing: {focus_ring},
       caret: {caret},
+      pausedHosts: {paused_json},
       seed: {session_seed}
     }};
+
+    const isPausedHost = (() => {{
+      try {{
+        const h = (location.hostname || '').toLowerCase();
+        return Array.isArray(FLAGS.pausedHosts) && FLAGS.pausedHosts.some(p => h === p || h.endsWith('.' + p));
+      }} catch (_) {{ return false; }}
+    }})();
+
+    const isYoutubeHost = (() => {{
+      try {{
+        const h = (location.hostname || '').toLowerCase();
+        return h === 'youtube.com' || h.endsWith('.youtube.com') || h === 'youtube-nocookie.com' || h.endsWith('.youtube-nocookie.com');
+      }} catch (_) {{ return false; }}
+    }})();
+
+    if (FLAGS.cosmetic && !isPausedHost && isYoutubeHost) {{
+      const pruneYtPayload = (root) => {{
+        if (!root || typeof root !== 'object') return root;
+        const cleanObj = (o) => {{
+          if (!o || typeof o !== 'object') return;
+          if ('adPlacements' in o) delete o.adPlacements;
+          if ('playerAds' in o) delete o.playerAds;
+          if ('adSlots' in o) delete o.adSlots;
+          if ('adBreakHeartbeatParams' in o) delete o.adBreakHeartbeatParams;
+        }};
+        if (Array.isArray(root)) {{
+          if (root.length <= 16) {{
+            for (const item of root) {{
+              if (item && typeof item === 'object') {{
+                cleanObj(item);
+                if (item.playerResponse) cleanObj(item.playerResponse);
+                if (item.response) cleanObj(item.response);
+              }}
+            }}
+          }}
+          return root;
+        }}
+        cleanObj(root);
+        if (root.playerResponse) cleanObj(root.playerResponse);
+        if (root.response) cleanObj(root.response);
+        return root;
+      }};
+
+      try {{
+        let cachedPlayerResp = undefined;
+        if (typeof window.ytInitialPlayerResponse === 'object' && window.ytInitialPlayerResponse) {{
+          cachedPlayerResp = pruneYtPayload(window.ytInitialPlayerResponse);
+        }}
+        Object.defineProperty(window, 'ytInitialPlayerResponse', {{
+          configurable: true,
+          get() {{ return cachedPlayerResp; }},
+          set(val) {{ cachedPlayerResp = pruneYtPayload(val); }}
+        }});
+      }} catch (_) {{}}
+
+      try {{
+        const origJsonParse = JSON.parse;
+        JSON.parse = function(text, reviver) {{
+          const parsed = origJsonParse.call(this, text, reviver);
+          if (typeof text === 'string' && text.length > 512 && parsed && typeof parsed === 'object') {{
+            pruneYtPayload(parsed);
+          }}
+          return parsed;
+        }};
+      }} catch (_) {{}}
+
+      try {{
+        const origRespJson = Response.prototype.json;
+        Response.prototype.json = function() {{
+          return origRespJson.apply(this, arguments).then((res) => pruneYtPayload(res));
+        }};
+      }} catch (_) {{}}
+    }}
 
     if (FLAGS.sendDnt) {{
       try {{
@@ -308,10 +384,18 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
     const applyDomStyles = () => {{
       const root = document.head || document.documentElement;
       if (!root) return;
-      if (FLAGS.cosmetic && !document.getElementById('obstruct-cosmetic')) {{
+      if (FLAGS.cosmetic && !isPausedHost && !document.getElementById('obstruct-cosmetic')) {{
         const st = document.createElement('style');
         st.id = 'obstruct-cosmetic';
-        st.textContent = 'ins.adsbygoogle, .adsbygoogle, [id^="google_ads_iframe"], .taboola-widget, .outbrain-widget, .OUTBRAIN, [data-ad-slot] {{ display: none !important; }}';
+        st.textContent = [
+          'ins.adsbygoogle, .adsbygoogle, [id^="google_ads_iframe"], .taboola-widget, .outbrain-widget, .OUTBRAIN, [data-ad-slot]',
+          'ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-banner-promo-renderer, ytd-statement-banner-renderer',
+          '#masthead-ad, ytd-companion-slot-renderer, ytd-action-companion-ad-renderer, ytd-promoted-sparkles-web-renderer',
+          'ytd-promoted-sparkles-text-search-renderer, ytd-display-ad-renderer, ytd-video-masthead-ad-v3-renderer',
+          'ytd-search-pyv-renderer, ytd-rich-item-renderer:has(ytd-ad-slot-renderer), #player-ads',
+          '.video-ads.ytp-ad-module, .ytp-ad-module, .ytp-ad-overlay-container, .ytp-ad-text-overlay, .ytp-ad-action-interstitial',
+          'tp-yt-paper-dialog:has(ytd-enforcement-message-view-model)'
+        ].join(', ') + ' {{ display: none !important; }}';
         root.appendChild(st);
       }}
       if (FLAGS.focusRing && !document.getElementById('obstruct-focus')) {{
@@ -325,10 +409,64 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
       }}
     }};
 
-    if (document.readyState === 'loading') {{
-      document.addEventListener('DOMContentLoaded', applyDomStyles, {{ once: true }});
-    }} else {{
+    let savedMuteState = null;
+    const handleYtFallbackAd = () => {{
+      if (!FLAGS.cosmetic || isPausedHost || !isYoutubeHost) return;
+      const player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+      if (!player) return;
+      const isAd = player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting');
+      const video = player.querySelector('video.html5-main-video') || player.querySelector('video');
+      if (isAd) {{
+        const skipBtn = player.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
+        if (skipBtn && typeof skipBtn.click === 'function') skipBtn.click();
+        if (video) {{
+          if (savedMuteState === null) savedMuteState = !!video.muted;
+          video.muted = true;
+          if (isFinite(video.duration) && video.duration > 0.25 && video.currentTime < video.duration - 0.15) {{
+            try {{ video.currentTime = video.duration - 0.1; }} catch (_) {{}}
+          }}
+          try {{ video.playbackRate = 16; }} catch (_) {{}}
+        }}
+      }} else if (savedMuteState !== null) {{
+        if (video) {{
+          video.muted = savedMuteState;
+          if (video.playbackRate > 4) video.playbackRate = 1;
+        }}
+        savedMuteState = null;
+      }}
+    }};
+
+    let observedPlayer = null;
+    const attachYtPlayerGuard = () => {{
+      if (!FLAGS.cosmetic || isPausedHost || !isYoutubeHost) return;
+      const player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+      if (!player || player === observedPlayer) return;
+      observedPlayer = player;
+      try {{
+        const mo = new MutationObserver(() => handleYtFallbackAd());
+        mo.observe(player, {{ attributes: true, attributeFilter: ['class'] }});
+      }} catch (_) {{}}
+      handleYtFallbackAd();
+    }};
+
+    const onDocReady = () => {{
       applyDomStyles();
+      attachYtPlayerGuard();
+    }};
+
+    if (document.readyState === 'loading') {{
+      document.addEventListener('DOMContentLoaded', onDocReady, {{ once: true }});
+    }} else {{
+      onDocReady();
+    }}
+
+    if (FLAGS.cosmetic && !isPausedHost && isYoutubeHost) {{
+      window.addEventListener('yt-navigate-finish', () => {{
+        applyDomStyles();
+        attachYtPlayerGuard();
+      }});
+      document.addEventListener('durationchange', handleYtFallbackAd, true);
+      document.addEventListener('playing', handleYtFallbackAd, true);
     }}
   }} catch (_) {{}}
 }})();"#
@@ -636,12 +774,23 @@ pub fn configure_tab_webview(
                     if let Some(blocked_domain) =
                         security::should_block_resource(&req_uri, top_host.as_deref(), &eval_cfg)
                     {
-                        if let Ok(resp) = env_res.CreateWebResourceResponse(
-                            None,
-                            403,
-                            w!("Blocked by Obstruct"),
-                            w!("Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *"),
-                        ) {
+                        let resp_res = if security::is_youtube_silent_ad_endpoint(&req_uri) {
+                            let stream = SHCreateMemStream(Some(b"{}"));
+                            env_res.CreateWebResourceResponse(
+                                stream.as_ref(),
+                                200,
+                                w!("OK"),
+                                w!("Content-Type: application/json\r\nAccess-Control-Allow-Origin: *"),
+                            )
+                        } else {
+                            env_res.CreateWebResourceResponse(
+                                None,
+                                403,
+                                w!("Blocked by Obstruct"),
+                                w!("Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *"),
+                            )
+                        };
+                        if let Ok(resp) = resp_res {
                             let _ = args.SetResponse(&resp);
                         }
                         let _ = proxy_res.send_event(BrowserEvent::ResourceBlocked {

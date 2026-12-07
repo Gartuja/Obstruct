@@ -458,6 +458,11 @@ pub struct TabRuntime {
     pub is_muted: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    pub wv_can_go_back: bool,
+    pub wv_can_go_forward: bool,
+    pub internal_back: Vec<String>,
+    pub internal_forward: Vec<String>,
+    pub tucked_webview_url: Option<String>,
     pub blocked_count: u64,
     pub blocked_domains: VecDeque<String>,
     pub blocked_domain_set: HashSet<String>,
@@ -491,6 +496,11 @@ impl TabRuntime {
             is_muted: false,
             can_go_back: false,
             can_go_forward: false,
+            wv_can_go_back: false,
+            wv_can_go_forward: false,
+            internal_back: Vec::new(),
+            internal_forward: Vec::new(),
+            tucked_webview_url: None,
             blocked_count: 0,
             blocked_domains: VecDeque::new(),
             blocked_domain_set: HashSet::new(),
@@ -532,6 +542,17 @@ impl TabRuntime {
             }
             self.blocked_domain_set.insert(domain.clone());
             self.blocked_domains.push_front(domain);
+        }
+    }
+
+    pub fn sync_nav_flags(&mut self) {
+        let is_internal = self.url.starts_with("obstruct://");
+        if is_internal {
+            self.can_go_back = !self.internal_back.is_empty();
+            self.can_go_forward = !self.internal_forward.is_empty();
+        } else {
+            self.can_go_back = self.wv_can_go_back || !self.internal_back.is_empty();
+            self.can_go_forward = self.wv_can_go_forward || !self.internal_forward.is_empty();
         }
     }
 
@@ -599,5 +620,37 @@ fn format_local_time() -> String {
             "{:02}/{:02}/{:04} {:02}:{:02}",
             st.wDay, st.wMonth, st.wYear, st.wHour, st.wMinute
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TabRuntime;
+
+    #[test]
+    fn sync_nav_flags_combines_internal_and_webview_stacks() {
+        let mut tab = TabRuntime::new(1, "obstruct://newtab", false, false, 0);
+        assert!(!tab.can_go_back);
+        assert!(!tab.can_go_forward);
+
+        // Moving to a web page after internal page keeps internal back active
+        tab.internal_back.push("obstruct://newtab".to_string());
+        tab.url = "https://www.youtube.com/watch?v=abc".to_string();
+        tab.wv_can_go_back = false;
+        tab.sync_nav_flags();
+        assert!(tab.can_go_back);
+        assert!(!tab.can_go_forward);
+
+        // Navigating to internal page pushes prior URL and preserves back/forward flags
+        tab.internal_back.push(tab.url.clone());
+        tab.url = "obstruct://settings".to_string();
+        tab.wv_can_go_forward = true;
+        tab.sync_nav_flags();
+        assert!(tab.can_go_back);
+        assert!(!tab.can_go_forward);
+
+        tab.internal_forward.push("https://www.youtube.com/watch?v=abc".to_string());
+        tab.sync_nav_flags();
+        assert!(tab.can_go_forward);
     }
 }

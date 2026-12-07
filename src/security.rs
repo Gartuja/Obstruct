@@ -253,6 +253,29 @@ static BR_REGIONAL_FILTERS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     ])
 });
 
+static YOUTUBE_AD_DOMAINS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    HashSet::from([
+        "googleads.g.doubleclick.net",
+        "static.doubleclick.net",
+        "ad.doubleclick.net",
+        "mediavisor.doubleclick.net",
+        "adclick.g.doubleclick.net",
+        "doubleclick.net",
+        "2mdn.net",
+        "s0.2mdn.net",
+        "tpc.googlesyndication.com",
+        "pagead2.googlesyndication.com",
+        "googlesyndication.com",
+        "imasdk.googleapis.com",
+        "ads.youtube.com",
+        "innovid.com",
+        "serving-sys.com",
+        "googleadservices.com",
+        "adservice.google.com",
+        "adservice.google.com.br",
+    ])
+});
+
 static CMP_ANNOYANCE_DOMAINS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     HashSet::from([
         "cookielaw.org",
@@ -322,6 +345,67 @@ static TRACKING_PARAMS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
         "s_cid",
     ])
 });
+
+fn is_youtube_host(host: &str) -> bool {
+    host == "youtube.com"
+        || host.ends_with(".youtube.com")
+        || host == "youtube-nocookie.com"
+        || host.ends_with(".youtube-nocookie.com")
+}
+
+fn match_youtube_or_ad_path(req_host: &str, parsed: &Url) -> Option<String> {
+    if let Some(matched) = match_host_in_set(req_host, &YOUTUBE_AD_DOMAINS) {
+        return Some(matched.to_string());
+    }
+
+    let path = parsed.path().to_ascii_lowercase();
+    if is_youtube_host(req_host)
+        && (path.contains("/pagead/")
+            || path.starts_with("/ptracking")
+            || path.starts_with("/api/stats/ads")
+            || path.starts_with("/api/stats/atr")
+            || path.starts_with("/get_midroll_info")
+            || path.starts_with("/pcs/activeview")
+            || path.contains("/player/ad_break"))
+    {
+        return Some("youtube.com (ads)".to_string());
+    }
+
+    if (req_host == "googlevideo.com" || req_host.ends_with(".googlevideo.com"))
+        && path.contains("/videoplayback")
+    {
+        let is_ad_stream = parsed.query_pairs().any(|(k, v)| {
+            k == "oad" || k == "adformat" || (k == "ctier" && v.eq_ignore_ascii_case("l"))
+        });
+        if is_ad_stream {
+            return Some("googlevideo.com (ads)".to_string());
+        }
+    }
+
+    if (req_host == "google.com" || req_host.contains(".google."))
+        && (path.contains("/pagead/") || path.starts_with("/aclk"))
+    {
+        return Some("google.com (ads)".to_string());
+    }
+
+    None
+}
+
+pub fn is_youtube_silent_ad_endpoint(raw_url: &str) -> bool {
+    let Ok(parsed) = Url::parse(raw_url) else {
+        return false;
+    };
+    let req_host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let path = parsed.path().to_ascii_lowercase();
+    (is_youtube_host(&req_host) || req_host.contains("doubleclick.net") || req_host.contains("googlesyndication.com"))
+        && (path.contains("/pagead/")
+            || path.starts_with("/ptracking")
+            || path.starts_with("/api/stats/ads")
+            || path.starts_with("/api/stats/atr")
+            || path.starts_with("/get_midroll_info")
+            || path.starts_with("/pcs/activeview")
+            || path.contains("/player/ad_break"))
+}
 
 static DANGEROUS_EXTENSIONS: &[&str] = &[
     "exe", "msi", "msp", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh",
@@ -450,7 +534,11 @@ pub fn should_block_resource(
         return Some(custom_hit);
     }
 
-    // Exact same first-party host is allowed unless matched by custom rule above
+    if let Some(ad_hit) = match_youtube_or_ad_path(&req_host, &parsed) {
+        return Some(ad_hit);
+    }
+
+    // Exact same first-party host is allowed unless matched by custom/ad rule above
     if let Some(top) = top_document_host {
         if req_host == top.to_ascii_lowercase() {
             return None;
@@ -939,5 +1027,94 @@ mod tests {
             resolve_omnibox_input("tor://example.onion", SearchEngine::DuckDuckGo),
             "http://example.onion"
         );
+    }
+
+    #[test]
+    fn blocks_youtube_and_google_ads_while_keeping_playback() {
+        let custom: Vec<String> = Vec::new();
+        let cfg = ResourceEvalConfig {
+            shield_mode: ShieldMode::Aggressive,
+            site_paused: false,
+            filter_br: true,
+            filter_cmp: true,
+            filter_malware: true,
+            allow_fb_embeds: false,
+            allow_x_embeds: false,
+            allow_linkedin_embeds: false,
+            custom_domains: &custom,
+        };
+        // First-party YouTube ad endpoints must be blocked
+        assert_eq!(
+            should_block_resource(
+                "https://www.youtube.com/pagead/adview?ai=123",
+                Some("www.youtube.com"),
+                &cfg
+            )
+            .as_deref(),
+            Some("youtube.com (ads)")
+        );
+        assert_eq!(
+            should_block_resource(
+                "https://www.youtube.com/api/stats/ads?ns=yt",
+                Some("www.youtube.com"),
+                &cfg
+            )
+            .as_deref(),
+            Some("youtube.com (ads)")
+        );
+        assert_eq!(
+            should_block_resource(
+                "https://www.youtube.com/get_midroll_info?v=abc",
+                Some("www.youtube.com"),
+                &cfg
+            )
+            .as_deref(),
+            Some("youtube.com (ads)")
+        );
+        assert_eq!(
+            should_block_resource(
+                "https://www.youtube.com/youtubei/v1/player/ad_break",
+                Some("www.youtube.com"),
+                &cfg
+            )
+            .as_deref(),
+            Some("youtube.com (ads)")
+        );
+        // googlevideo ad stream vs real playback
+        assert_eq!(
+            should_block_resource(
+                "https://rr2---sn.googlevideo.com/videoplayback?expire=1&oad=1&ctier=L",
+                Some("www.youtube.com"),
+                &cfg
+            )
+            .as_deref(),
+            Some("googlevideo.com (ads)")
+        );
+        assert!(should_block_resource(
+            "https://rr2---sn.googlevideo.com/videoplayback?expire=1&itag=251&clen=5000",
+            Some("www.youtube.com"),
+            &cfg
+        )
+        .is_none());
+        // Normal YouTube watch / player endpoints must remain allowed
+        assert!(should_block_resource(
+            "https://www.youtube.com/watch?v=e_AZc9e7CUU",
+            Some("www.youtube.com"),
+            &cfg
+        )
+        .is_none());
+        assert!(should_block_resource(
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            Some("www.youtube.com"),
+            &cfg
+        )
+        .is_none());
+        // DoubleClick / IMASDK blocked even under YouTube
+        assert!(should_block_resource(
+            "https://googleads.g.doubleclick.net/pagead/id",
+            Some("www.youtube.com"),
+            &cfg
+        )
+        .is_some());
     }
 }

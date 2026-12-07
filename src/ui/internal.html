@@ -712,6 +712,7 @@
   }
 
   setInterval(() => {
+    if (document.hidden || !LAST_STATE || LAST_STATE.page !== 'obstruct://newtab') return;
     const el = document.getElementById('nt-clock');
     if (el) el.textContent = fmtClockNow();
   }, 1000);

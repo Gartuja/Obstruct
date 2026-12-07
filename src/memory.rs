@@ -5,6 +5,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::ProcessStatus::{
     EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    PROCESS_MEMORY_COUNTERS_EX2,
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
@@ -145,20 +146,34 @@ fn query_process_private_bytes(pid: u32) -> u64 {
         else {
             return 0;
         };
-        let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
-            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        let mut pmc2 = PROCESS_MEMORY_COUNTERS_EX2 {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
             ..Default::default()
         };
         let bytes = if GetProcessMemoryInfo(
             handle,
-            &mut pmc as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS,
-            std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            &mut pmc2 as *mut PROCESS_MEMORY_COUNTERS_EX2 as *mut PROCESS_MEMORY_COUNTERS,
+            std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
         )
         .is_ok()
         {
-            pmc.PrivateUsage as u64
+            pmc2.PrivateWorkingSetSize as u64
         } else {
-            0
+            let mut pmc = PROCESS_MEMORY_COUNTERS_EX {
+                cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+                ..Default::default()
+            };
+            if GetProcessMemoryInfo(
+                handle,
+                &mut pmc as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS,
+                std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            )
+            .is_ok()
+            {
+                pmc.WorkingSetSize as u64
+            } else {
+                0
+            }
         };
         let _ = CloseHandle(handle);
         bytes

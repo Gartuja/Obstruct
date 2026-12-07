@@ -280,6 +280,8 @@ struct BrowserApp {
     chrome_ready: bool,
     internal_ready: bool,
     is_minimized: bool,
+    ui_dirty: bool,
+    last_ui_push: Instant,
     speed_test: SpeedTestState,
 
     shield_policy: Arc<RwLock<ShieldPolicy>>,
@@ -574,7 +576,16 @@ impl BrowserApp {
         (awake, hibernated)
     }
 
-    fn push_ui_state(&self) {
+    fn mark_ui_dirty(&mut self) {
+        self.ui_dirty = true;
+        if self.last_ui_push.elapsed() >= Duration::from_millis(250) {
+            self.push_ui_state();
+        }
+    }
+
+    fn push_ui_state(&mut self) {
+        self.ui_dirty = false;
+        self.last_ui_push = Instant::now();
         let (awake_tabs, hibernated_tabs) = self.awake_and_hibernated_counts();
         let per_awake_ram = if awake_tabs > 0 {
             (self.ram_mb / (awake_tabs as u64 + 1)).max(18)
@@ -695,10 +706,15 @@ impl BrowserApp {
             for tab in &self.tabs {
                 if let Some(wv) = &tab.webview {
                     let _ = wv.set_visible(false);
-                    if tab.is_playing_audio || webview_ext::is_webview_playing_audio(wv) {
+                    if !tab.url.starts_with("obstruct://")
+                        && (tab.is_playing_audio || webview_ext::is_webview_playing_audio(wv))
+                    {
                         // Keep playing audio in background without suspending renderer
                         let _ = wv.set_memory_usage_level(MemoryUsageLevel::Normal);
                     } else {
+                        if tab.url.starts_with("obstruct://") {
+                            webview_ext::set_webview_muted(wv, true);
+                        }
                         let _ = wv.set_memory_usage_level(MemoryUsageLevel::Low);
                         webview_ext::suspend_webview(wv);
                     }
@@ -714,19 +730,26 @@ impl BrowserApp {
                 if let Some(wv) = &tab.webview {
                     if tab.id == active_id {
                         webview_ext::resume_webview(wv);
+                        webview_ext::set_webview_muted(wv, tab.is_muted);
                         let _ = wv.set_memory_usage_level(MemoryUsageLevel::Normal);
                         let _ = wv.set_visible(true);
                     } else {
                         let _ = wv.set_visible(false);
-                        if tab.is_playing_audio || webview_ext::is_webview_playing_audio(wv) {
+                        if !tab.url.starts_with("obstruct://")
+                            && (tab.is_playing_audio || webview_ext::is_webview_playing_audio(wv))
+                        {
                             let _ = wv.set_memory_usage_level(MemoryUsageLevel::Normal);
                         } else {
+                            if tab.url.starts_with("obstruct://") {
+                                webview_ext::set_webview_muted(wv, true);
+                            }
                             let _ = wv.set_memory_usage_level(MemoryUsageLevel::Low);
                             webview_ext::suspend_webview(wv);
                         }
                     }
                 }
             }
+            memory::trim_tree_working_sets();
         }
     }
 
@@ -1159,12 +1182,24 @@ impl BrowserApp {
             NavigationDecision::Internal(page) => {
                 let now = self.now_secs();
                 if let Some(tab) = self.tab_mut(tab_id) {
+                    let prev_url = tab.url.clone();
+                    if !prev_url.is_empty()
+                        && prev_url != page
+                        && prev_url != "obstruct://blocked"
+                    {
+                        tab.internal_back.push(prev_url.clone());
+                        tab.internal_forward.clear();
+                    }
+                    if old_host_forget.is_some() || tab.is_tor {
+                        tab.tucked_webview_url = None;
+                        tab.webview = None;
+                    } else if !prev_url.starts_with("obstruct://") && tab.webview.is_some() {
+                        tab.tucked_webview_url = Some(prev_url);
+                    }
                     tab.url = page.clone();
                     tab.title = internal_page_title(&page).unwrap_or("Obstruct").to_string();
                     tab.is_loading = false;
                     tab.is_hibernated = false;
-                    tab.can_go_back = false;
-                    tab.can_go_forward = false;
                     tab.favicon = None;
                     tab.pending_warning = None;
                     tab.last_host = None;
@@ -1181,7 +1216,7 @@ impl BrowserApp {
                         "Página interna protegida do Obstruct.".to_string()
                     };
                     tab.last_active_secs = now;
-                    tab.webview = None;
+                    tab.sync_nav_flags();
                 }
                 if let Some(oh) = old_host_forget {
                     self.purge_host_if_forgotten(&oh, tab_id, true);
@@ -1205,6 +1240,14 @@ impl BrowserApp {
                 let settings_clone = self.store.settings.clone();
                 let mut need_spawn = false;
                 if let Some(tab) = self.tab_mut(tab_id) {
+                    let prev_url = tab.url.clone();
+                    if prev_url.starts_with("obstruct://") && prev_url != "obstruct://blocked" {
+                        tab.internal_back.push(prev_url.clone());
+                        // Drop tucked webview when leaving an internal page for a new URL so WebView2 back stack stays chronological
+                        tab.webview = None;
+                    }
+                    tab.internal_forward.clear();
+                    tab.tucked_webview_url = None;
                     tab.url = url.clone();
                     tab.title = new_host.clone().unwrap_or_else(|| url.clone());
                     tab.last_host = new_host;
@@ -1218,6 +1261,7 @@ impl BrowserApp {
                     tab.blocked_domain_set.clear();
                     tab.last_active_secs = now;
                     update_tab_security_status(tab, &settings_clone);
+                    tab.sync_nav_flags();
 
                     if let Some(wv) = &tab.webview {
                         let _ = wv.load_url(&url);
@@ -1288,6 +1332,145 @@ impl BrowserApp {
             self.push_ui_state();
         }
         id
+    }
+
+    fn open_internal_page(&mut self, page: &str) {
+        self.drawer_open = false;
+        if let Some(existing_id) = self.tabs.iter().find(|t| t.url == page).map(|t| t.id) {
+            if existing_id != self.active_tab_id {
+                self.switch_tab(existing_id);
+            } else {
+                self.push_ui_state();
+            }
+            return;
+        }
+        let active_is_internal = self
+            .active_tab()
+            .map(|t| t.url.starts_with("obstruct://"))
+            .unwrap_or(true);
+        if active_is_internal {
+            let id = self.active_tab_id;
+            self.navigate_tab(id, page);
+        } else {
+            self.new_tab(page, false, false, true);
+        }
+    }
+
+    fn restore_history_target(&mut self, tab_id: u64, target: String) {
+        let now = self.now_secs();
+        if target.starts_with("obstruct://") {
+            if let Some(tab) = self.tab_mut(tab_id) {
+                if !tab.url.starts_with("obstruct://") && tab.webview.is_some() {
+                    tab.tucked_webview_url = Some(tab.url.clone());
+                }
+                tab.url = target.clone();
+                tab.title = internal_page_title(&target).unwrap_or("Obstruct").to_string();
+                tab.is_loading = false;
+                tab.is_hibernated = false;
+                tab.favicon = None;
+                tab.pending_warning = None;
+                tab.last_host = None;
+                tab.security_level = if tab.is_tor || tab.is_private {
+                    SecurityLevel::Private
+                } else {
+                    SecurityLevel::Internal
+                };
+                tab.security_note = if tab.is_tor {
+                    "Janela privada Tor / SOCKS5.".to_string()
+                } else if tab.is_private {
+                    "Sessão privada sem histórico nem rastros locais.".to_string()
+                } else {
+                    "Página interna protegida do Obstruct.".to_string()
+                };
+                tab.last_active_secs = now;
+                tab.sync_nav_flags();
+            }
+            self.sync_policies();
+            self.show_active_surface();
+            self.push_ui_state();
+            return;
+        }
+
+        let mut need_spawn = false;
+        let settings_clone = self.store.settings.clone();
+        if let Some(tab) = self.tab_mut(tab_id) {
+            let new_host = security::extract_host(&target);
+            tab.url = target.clone();
+            tab.title = new_host.clone().unwrap_or_else(|| target.clone());
+            tab.last_host = new_host;
+            tab.is_hibernated = false;
+            tab.pending_warning = None;
+            tab.last_active_secs = now;
+            update_tab_security_status(tab, &settings_clone);
+
+            if tab.webview.is_some() && tab.tucked_webview_url.as_deref() == Some(target.as_str()) {
+                tab.tucked_webview_url = None;
+                tab.is_loading = false;
+            } else {
+                tab.tucked_webview_url = None;
+                tab.is_loading = true;
+                if let Some(wv) = &tab.webview {
+                    let _ = wv.load_url(&target);
+                } else {
+                    need_spawn = true;
+                }
+            }
+            tab.sync_nav_flags();
+        }
+        if need_spawn {
+            self.create_tab_webview(tab_id, &target);
+        }
+        self.sync_policies();
+        self.show_active_surface();
+        self.push_ui_state();
+    }
+
+    fn go_back_active(&mut self) {
+        let id = self.active_tab_id;
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else {
+            return;
+        };
+        if !tab.url.starts_with("obstruct://") && tab.wv_can_go_back {
+            if let Some(wv) = &tab.webview {
+                let _ = wv.go_back();
+                return;
+            }
+        }
+        let popped = self.tab_mut(id).and_then(|t| {
+            let prev = t.internal_back.pop()?;
+            let cur = t.url.clone();
+            if !cur.is_empty() && cur != prev && cur != "obstruct://blocked" {
+                t.internal_forward.push(cur);
+            }
+            Some(prev)
+        });
+        if let Some(target) = popped {
+            self.restore_history_target(id, target);
+        }
+    }
+
+    fn go_forward_active(&mut self) {
+        let id = self.active_tab_id;
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else {
+            return;
+        };
+        if !tab.url.starts_with("obstruct://") && tab.wv_can_go_forward {
+            if let Some(wv) = &tab.webview {
+                let _ = wv.go_forward();
+                return;
+            }
+        }
+        let popped = self.tab_mut(id).and_then(|t| {
+            let next = t.internal_forward.pop()?;
+            let cur = t.url.clone();
+            if !cur.is_empty() && cur != next && cur != "obstruct://blocked" {
+                t.internal_back.push(cur);
+            }
+            Some(next)
+        });
+        if let Some(target) = popped {
+            self.restore_history_target(id, target);
+        }
     }
 
     fn switch_tab(&mut self, id: u64) {
@@ -1366,12 +1549,18 @@ impl BrowserApp {
                     return;
                 }
             }
-            if tab.webview.is_some() && !tab.url.starts_with("obstruct://") {
-                tab.webview = None;
-                tab.is_hibernated = true;
-                tab.is_loading = false;
-                tab.is_playing_audio = false;
-                memory::trim_tree_working_sets();
+            if tab.webview.is_some() {
+                if tab.url.starts_with("obstruct://") {
+                    tab.webview = None;
+                    tab.tucked_webview_url = None;
+                    memory::trim_tree_working_sets();
+                } else {
+                    tab.webview = None;
+                    tab.is_hibernated = true;
+                    tab.is_loading = false;
+                    tab.is_playing_audio = false;
+                    memory::trim_tree_working_sets();
+                }
             }
         }
     }
@@ -1386,11 +1575,16 @@ impl BrowserApp {
         let active_id = self.active_tab_id;
         let mut count = 0usize;
         for tab in &mut self.tabs {
-            if tab.id != active_id && tab.webview.is_some() && !tab.url.starts_with("obstruct://") {
-                tab.webview = None;
-                tab.is_hibernated = true;
-                tab.is_loading = false;
-                count += 1;
+            if tab.id != active_id && tab.webview.is_some() {
+                if tab.url.starts_with("obstruct://") {
+                    tab.webview = None;
+                    tab.tucked_webview_url = None;
+                } else {
+                    tab.webview = None;
+                    tab.is_hibernated = true;
+                    tab.is_loading = false;
+                    count += 1;
+                }
             }
         }
         if count > 0 {
@@ -1437,10 +1631,12 @@ impl BrowserApp {
 
     fn handle_tick(&mut self) {
         self.tick_count = self.tick_count.wrapping_add(1);
-        if self.tick_count % 6 == 0 {
+        if self.tick_count % 3 == 0 {
             memory::trim_tree_working_sets();
         }
-        self.ram_mb = memory::measure_browser_tree_ram_mb();
+        if !self.is_minimized {
+            self.ram_mb = memory::measure_browser_tree_ram_mb();
+        }
 
         // Check clipboard copy confirmation (only while Obstruct window has focus)
         unsafe {
@@ -1543,22 +1739,20 @@ impl BrowserApp {
                 self.navigate_tab(id, &input);
             }
             UiCommand::OpenInternal { page } => {
-                let id = self.active_tab_id;
-                self.drawer_open = false;
-                self.navigate_tab(id, &page);
+                self.open_internal_page(&page);
             }
             UiCommand::GoBack => {
-                if let Some(wv) = self.active_tab().and_then(|t| t.webview.as_ref()) {
-                    let _ = wv.go_back();
-                }
+                self.go_back_active();
             }
             UiCommand::GoForward => {
-                if let Some(wv) = self.active_tab().and_then(|t| t.webview.as_ref()) {
-                    let _ = wv.go_forward();
-                }
+                self.go_forward_active();
             }
             UiCommand::Reload => {
-                if let Some(wv) = self.active_tab().and_then(|t| t.webview.as_ref()) {
+                if let Some(wv) = self
+                    .active_tab()
+                    .filter(|t| !t.url.starts_with("obstruct://"))
+                    .and_then(|t| t.webview.as_ref())
+                {
                     let _ = wv.reload();
                 }
             }
@@ -1994,9 +2188,7 @@ impl BrowserApp {
                 }
             }
             UiCommand::OpenSpeedTest => {
-                let id = self.active_tab_id;
-                self.drawer_open = false;
-                self.navigate_tab(id, "obstruct://speedtest");
+                self.open_internal_page("obstruct://speedtest");
             }
             UiCommand::RunSpeedTest => {
                 if !self.speed_test.running {
@@ -2118,34 +2310,31 @@ impl BrowserApp {
                 }
             }
             ShortcutAction::Reload => {
-                if let Some(wv) = self.active_tab().and_then(|t| t.webview.as_ref()) {
+                if let Some(wv) = self
+                    .active_tab()
+                    .filter(|t| !t.url.starts_with("obstruct://"))
+                    .and_then(|t| t.webview.as_ref())
+                {
                     let _ = wv.reload();
                 }
             }
             ShortcutAction::GoBack => {
-                if let Some(wv) = self.active_tab().and_then(|t| t.webview.as_ref()) {
-                    let _ = wv.go_back();
-                }
+                self.go_back_active();
             }
             ShortcutAction::GoForward => {
-                if let Some(wv) = self.active_tab().and_then(|t| t.webview.as_ref()) {
-                    let _ = wv.go_forward();
-                }
+                self.go_forward_active();
             }
             ShortcutAction::ToggleBookmark => {
                 self.handle_ui_command(r#"{"cmd":"toggle_bookmark"}"#);
             }
             ShortcutAction::OpenHistory => {
-                let id = self.active_tab_id;
-                self.navigate_tab(id, "obstruct://history");
+                self.open_internal_page("obstruct://history");
             }
             ShortcutAction::OpenDownloads => {
-                let id = self.active_tab_id;
-                self.navigate_tab(id, "obstruct://downloads");
+                self.open_internal_page("obstruct://downloads");
             }
             ShortcutAction::OpenSettings => {
-                let id = self.active_tab_id;
-                self.navigate_tab(id, "obstruct://settings");
+                self.open_internal_page("obstruct://settings");
             }
             ShortcutAction::HibernateInactive => self.hibernate_all_inactive(),
             ShortcutAction::ToggleCaretBrowsing => {
@@ -2189,7 +2378,10 @@ impl BrowserApp {
             BrowserEvent::PageLoadStarted { tab_id, url } => {
                 let settings_clone = self.store.settings.clone();
                 if let Some(tab) = self.tab_mut(tab_id) {
-                    if !url.is_empty() && !url.starts_with("about:") {
+                    if !tab.url.starts_with("obstruct://")
+                        && !url.is_empty()
+                        && !url.starts_with("about:")
+                    {
                         tab.url = url.clone();
                         tab.last_host = security::extract_host(&url);
                         tab.is_loading = true;
@@ -2204,15 +2396,19 @@ impl BrowserApp {
                 let settings_clone = self.store.settings.clone();
                 if let Some(tab) = self.tab_mut(tab_id) {
                     tab.is_loading = false;
-                    if !url.is_empty() && !url.starts_with("about:") {
+                    if !tab.url.starts_with("obstruct://")
+                        && !url.is_empty()
+                        && !url.starts_with("about:")
+                    {
                         tab.url = url.clone();
                         tab.last_host = security::extract_host(&url);
                         update_tab_security_status(tab, &settings_clone);
                     }
                     if let Some(wv) = &tab.webview {
-                        tab.can_go_back = wv.can_go_back().unwrap_or(false);
-                        tab.can_go_forward = wv.can_go_forward().unwrap_or(false);
+                        tab.wv_can_go_back = wv.can_go_back().unwrap_or(false);
+                        tab.wv_can_go_forward = wv.can_go_forward().unwrap_or(false);
                     }
+                    tab.sync_nav_flags();
                     if !tab.is_private && !tab.is_tor && !tab.url.starts_with("obstruct://") {
                         record_hist = Some((tab.title.clone(), tab.url.clone()));
                     }
@@ -2239,8 +2435,9 @@ impl BrowserApp {
                         tab.last_host = security::extract_host(&url);
                         update_tab_security_status(tab, &settings_clone);
                     }
-                    tab.can_go_back = can_back;
-                    tab.can_go_forward = can_forward;
+                    tab.wv_can_go_back = can_back;
+                    tab.wv_can_go_forward = can_forward;
+                    tab.sync_nav_flags();
                 }
                 self.sync_policies();
                 self.push_ui_state();
@@ -2250,11 +2447,13 @@ impl BrowserApp {
                 favicon_url,
             } => {
                 if let Some(tab) = self.tab_mut(tab_id) {
-                    tab.favicon = if favicon_url.is_empty() {
-                        None
-                    } else {
-                        Some(favicon_url)
-                    };
+                    if !tab.url.starts_with("obstruct://") {
+                        tab.favicon = if favicon_url.is_empty() {
+                            None
+                        } else {
+                            Some(favicon_url)
+                        };
+                    }
                 }
                 self.push_ui_state();
             }
@@ -2263,7 +2462,7 @@ impl BrowserApp {
                 if let Some(tab) = self.tab_mut(tab_id) {
                     tab.record_blocked(domain);
                 }
-                self.push_ui_state();
+                self.mark_ui_dirty();
             }
             BrowserEvent::CertificateBlocked { tab_id, url } => {
                 self.show_security_block(
@@ -2693,7 +2892,7 @@ fn main() -> wry::Result<()> {
     };
 
     let mut browser_args = format!(
-        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,InterestCohort,Floc,PrivacySandboxAdsAPIs,OptimizationHints,MediaRouter,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,HeavyAdIntervention,AutofillServerCommunication,MetricsReporting,TranslateUI --enable-features=QuickIntensiveWakeUpThrottlingAfterLoading,UseEcoQoSForBackgroundProcess --disk-cache-size=10485760 --media-cache-size=5242880 --disable-background-networking --disable-component-update --disable-sync --disable-breakpad --disable-domain-reliability --no-pings --disable-extensions --renderer-process-limit=2 --js-flags=--optimize-for-size --webrtc-ip-handling-policy={} --process-per-site",
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeShopping,msEdgeFollowableWebsites,msEdgeCollections,InterestCohort,Floc,PrivacySandboxAdsAPIs,OptimizationHints,OptimizationHintsFetching,NavigationPredictor,SpeculativeServiceWorkerStartOnQueryInput,LoadingPredictor,NetworkTimeServiceQuerying,MediaRouter,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,HeavyAdIntervention,AutofillServerCommunication,MetricsReporting,TranslateUI --enable-features=QuickIntensiveWakeUpThrottlingAfterLoading,UseEcoQoSForBackgroundProcess --disk-cache-size=10485760 --media-cache-size=4194304 --aggressive-cache-discard --num-raster-threads=1 --disable-background-networking --disable-component-update --disable-sync --disable-breakpad --disable-domain-reliability --no-pings --disable-extensions --renderer-process-limit=2 --js-flags=--optimize-for-size --webrtc-ip-handling-policy={} --process-per-site",
         store.settings.webrtc_policy.flag_value()
     );
     if !store.settings.speech_recognition_local {
@@ -2842,6 +3041,8 @@ fn main() -> wry::Result<()> {
         chrome_ready: false,
         internal_ready: false,
         is_minimized: false,
+        ui_dirty: false,
+        last_ui_push: Instant::now(),
         speed_test: SpeedTestState::default(),
         shield_policy,
         nav_policy,
