@@ -53,6 +53,7 @@ glib = "0.18"
 gtk = "0.18"
 libc = "0.2"
 native-tls = "0.2"
+rfd = { version = "0.17.2", default-features = false, features = ["gtk3"] }
 webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
 
 [profile.release]
