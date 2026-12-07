@@ -57,7 +57,7 @@ jobs:
       - name: Run headless smoke test on Linux (Xvfb)
         run: |
           chmod +x target/release/obstruct
-          WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" timeout 25s ./target/release/obstruct --smoke-test
+          NO_AT_BRIDGE=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1280x800x24" timeout 25s ./target/release/obstruct --smoke-test
 
       - name: Package Linux Tarball and .deb
         run: |

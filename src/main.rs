@@ -354,6 +354,7 @@ struct BrowserApp {
     total_ram_mb: u64,
     chrome_ready: bool,
     internal_ready: bool,
+    smoke_test: bool,
     is_minimized: bool,
     ui_dirty: bool,
     last_ui_push: Instant,
@@ -3052,11 +3053,17 @@ impl BrowserApp {
             }
             BrowserEvent::Shortcut(act) => self.handle_shortcut(act),
             BrowserEvent::ChromeLoaded => {
+                if self.smoke_test {
+                    eprintln!("[smoke] chrome_loaded");
+                }
                 self.chrome_ready = true;
                 self.relayout();
                 self.push_ui_state();
             }
             BrowserEvent::InternalLoaded => {
+                if self.smoke_test {
+                    eprintln!("[smoke] internal_loaded");
+                }
                 self.internal_ready = true;
                 self.relayout();
                 memory::trim_tree_working_sets();
@@ -3153,7 +3160,15 @@ impl BrowserApp {
                 }
                 self.push_ui_state();
             }
-            BrowserEvent::Tick => self.handle_tick(),
+            BrowserEvent::Tick => {
+                if self.smoke_test {
+                    eprintln!(
+                        "[smoke] tick count={} chrome={} internal={}",
+                        self.tick_count, self.chrome_ready, self.internal_ready
+                    );
+                }
+                self.handle_tick();
+            }
         }
     }
 }
@@ -3222,6 +3237,10 @@ fn hash_u64(s: &str) -> u64 {
 }
 
 fn main() -> wry::Result<()> {
+    let smoke_test = std::env::args().any(|a| a == "--smoke-test");
+    if smoke_test {
+        eprintln!("[smoke] start");
+    }
     memory::enable_host_timer_efficiency();
     let store = PersistentStore::load();
     let webview_dir = PersistentStore::webview_data_dir();
@@ -3259,6 +3278,9 @@ fn main() -> wry::Result<()> {
     #[cfg(not(target_os = "windows"))]
     let _ = task_icon;
     let window = wb.build(&event_loop).expect("Falha ao criar janela principal");
+    if smoke_test {
+        eprintln!("[smoke] window_built");
+    }
 
     #[cfg(target_os = "linux")]
     let gtk_fixed = {
@@ -3459,6 +3481,9 @@ fn main() -> wry::Result<()> {
     };
 
     webview_ext::configure_shell_webview(&internal_webview, proxy.clone());
+    if smoke_test {
+        eprintln!("[smoke] shell_webviews_built");
+    }
 
     let shield_policy = Arc::new(RwLock::new(ShieldPolicy::default()));
     let nav_policy = Arc::new(RwLock::new(NavPolicy::default()));
@@ -3527,6 +3552,7 @@ fn main() -> wry::Result<()> {
         total_ram_mb,
         chrome_ready: false,
         internal_ready: false,
+        smoke_test,
         is_minimized: false,
         ui_dirty: false,
         last_ui_push: Instant::now(),
@@ -3543,14 +3569,25 @@ fn main() -> wry::Result<()> {
     app.show_active_surface();
     app.push_ui_state();
 
-    let smoke_test = std::env::args().any(|a| a == "--smoke-test");
     let mut smoke_tested_tab = false;
+    if smoke_test {
+        eprintln!("[smoke] entering_event_loop");
+    }
 
     let tick_proxy = proxy;
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(if smoke_test { 1 } else { 10 }));
-        if tick_proxy.send_event(BrowserEvent::Tick).is_err() {
-            break;
+    std::thread::spawn(move || {
+        let mut secs: u64 = 0;
+        loop {
+            let interval = if smoke_test { 1 } else { 10 };
+            std::thread::sleep(Duration::from_secs(interval));
+            secs += interval;
+            if tick_proxy.send_event(BrowserEvent::Tick).is_err() {
+                break;
+            }
+            if smoke_test && secs >= 18 {
+                eprintln!("[smoke] main_loop_unresponsive elapsed={secs}s");
+                std::process::exit(2);
+            }
         }
     });
 
@@ -3606,8 +3643,9 @@ fn main() -> wry::Result<()> {
                 if smoke_test {
                     if app.chrome_ready && app.internal_ready && !smoke_tested_tab {
                         smoke_tested_tab = true;
+                        eprintln!("[smoke] creating_bg_tab");
                         let bg_id = app.new_tab("about:blank", false, false, false);
-                        app.create_tab_webview(bg_id, "about:blank");
+                        eprintln!("[smoke] hibernating_bg_tab");
                         app.hibernate_tab(bg_id);
                         app.ram_mb = memory::measure_browser_tree_ram_mb();
                         println!(
@@ -3618,8 +3656,9 @@ fn main() -> wry::Result<()> {
                             app.tabs.len(),
                             app.tabs.iter().filter(|t| t.is_hibernated).count()
                         );
+                        let _ = std::io::Write::flush(&mut std::io::stdout());
                         app.tor_guard.kill();
-                *control_flow = ControlFlow::Exit;
+                        *control_flow = ControlFlow::Exit;
                     } else if app.start_instant.elapsed() > Duration::from_secs(12) {
                         eprintln!(
                             "SMOKE_TIMEOUT chrome_ready={} internal_ready={}",
