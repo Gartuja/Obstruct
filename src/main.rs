@@ -3243,6 +3243,9 @@ fn main() -> wry::Result<()> {
     }
     memory::enable_host_timer_efficiency();
     let store = PersistentStore::load();
+    if smoke_test {
+        eprintln!("[smoke] store_loaded");
+    }
     let webview_dir = PersistentStore::webview_data_dir();
 
     if store.settings.clear_on_exit {
@@ -3254,9 +3257,15 @@ fn main() -> wry::Result<()> {
     }
 
     let event_loop = EventLoopBuilder::<BrowserEvent>::with_user_event().build();
+    if smoke_test {
+        eprintln!("[smoke] event_loop_built");
+    }
     let proxy = event_loop.create_proxy();
 
     let (win_icon, task_icon) = icon::load_tao_icons();
+    if smoke_test {
+        eprintln!("[smoke] icons_loaded");
+    }
     let tao_theme = if store.settings.theme == AppTheme::Dark {
         TaoTheme::Dark
     } else {
