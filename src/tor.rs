@@ -2,22 +2,30 @@ use crate::webview_ext::BrowserEvent;
 use flate2::read::GzDecoder;
 use std::io::Read;
 use std::net::{SocketAddr, TcpStream};
+#[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
+#[cfg(target_os = "windows")]
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
     WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
 };
+#[cfg(target_os = "windows")]
 use windows::core::{HSTRING, PCWSTR, w};
 
+#[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(target_os = "windows")]
 const FALLBACK_TOR_BUNDLE_URL: &str =
     "https://dist.torproject.org/torbrowser/16.0.3/tor-expert-bundle-windows-x86_64-16.0.3.tar.gz";
+#[cfg(not(target_os = "windows"))]
+const FALLBACK_TOR_BUNDLE_URL: &str =
+    "https://dist.torproject.org/torbrowser/16.0.3/tor-expert-bundle-linux-x86_64-16.0.3.tar.gz";
 
 #[derive(Debug, Clone, serde::Serialize, Default)]
 pub struct TorInstallState {
@@ -81,15 +89,20 @@ pub fn find_reachable_tor_proxy(configured: &str) -> Option<String> {
     candidates.into_iter().find(|addr| check_socks_port(addr))
 }
 
+fn tor_bin_name() -> &'static str {
+    if cfg!(target_os = "windows") { "tor.exe" } else { "tor" }
+}
+
 fn find_tor_in_subdirs(root: &Path, depth: u8) -> Option<PathBuf> {
     if !root.exists() {
         return None;
     }
-    let direct = root.join("tor.exe");
+    let bin = tor_bin_name();
+    let direct = root.join(bin);
     if direct.is_file() {
         return Some(direct);
     }
-    let nested = root.join("tor").join("tor.exe");
+    let nested = root.join("tor").join(bin);
     if nested.is_file() {
         return Some(nested);
     }
@@ -117,19 +130,32 @@ pub fn locate_tor_binary(data_dir: &Path) -> Option<PathBuf> {
             search_roots.push(dir.join("tor"));
         }
     }
+    #[cfg(target_os = "windows")]
     if let Some(local) = dirs::data_local_dir() {
         search_roots.push(local.join("Obstruct").join("tor"));
         search_roots.push(local.join("BraveSoftware").join("Brave-Browser").join("User Data").join("tor"));
         search_roots.push(local.join("Tor Browser").join("Browser").join("TorBrowser").join("Tor"));
     }
+    #[cfg(target_os = "windows")]
     if let Some(desktop) = dirs::desktop_dir() {
         search_roots.push(desktop.join("Tor Browser").join("Browser").join("TorBrowser").join("Tor"));
     }
+    #[cfg(target_os = "windows")]
     if let Ok(pf) = std::env::var("ProgramFiles") {
         search_roots.push(PathBuf::from(&pf).join("Tor Browser").join("Browser").join("TorBrowser").join("Tor"));
         search_roots.push(PathBuf::from(&pf).join("Tor"));
     }
+    #[cfg(target_os = "windows")]
     search_roots.push(PathBuf::from(r"C:\Tor"));
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        search_roots.push(PathBuf::from("/usr/bin"));
+        search_roots.push(PathBuf::from("/usr/sbin"));
+        if let Some(local) = dirs::data_local_dir() {
+            search_roots.push(local.join("Obstruct").join("tor"));
+        }
+    }
 
     for root in search_roots {
         if let Some(found) = find_tor_in_subdirs(&root, 2) {
@@ -139,7 +165,7 @@ pub fn locate_tor_binary(data_dir: &Path) -> Option<PathBuf> {
 
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let cand = dir.join("tor.exe");
+            let cand = dir.join(tor_bin_name());
             if cand.is_file() {
                 return Some(cand);
             }
@@ -191,8 +217,9 @@ pub fn ensure_tor_proxy_running(
     ])
     .stdin(Stdio::null())
     .stdout(Stdio::null())
-    .stderr(Stdio::null())
-    .creation_flags(CREATE_NO_WINDOW);
+    .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
 
     if let Some(tor_dir) = tor_exe.parent() {
         cmd.current_dir(tor_dir);
@@ -227,6 +254,7 @@ pub fn ensure_tor_proxy_running(
     find_reachable_tor_proxy(&target_addr)
 }
 
+#[cfg(target_os = "windows")]
 fn parse_https_url(url: &str) -> Option<(String, String)> {
     let rest = url.strip_prefix("https://")?;
     let (host, path) = match rest.find('/') {
@@ -239,7 +267,8 @@ fn parse_https_url(url: &str) -> Option<(String, String)> {
     Some((host.to_string(), path.to_string()))
 }
 
-fn winhttp_get_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+#[cfg(target_os = "windows")]
+fn http_get_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     let (host, path) = parse_https_url(url).ok_or_else(|| "URL inválida".to_string())?;
     unsafe {
         let session = WinHttpOpen(
@@ -339,8 +368,125 @@ fn winhttp_get_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn parse_chunked_body(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        let Some(crlf) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let sz_line = std::str::from_utf8(&raw[pos..pos + crlf]).unwrap_or("").trim();
+        let sz_hex = sz_line.split(';').next().unwrap_or("").trim();
+        let Ok(len) = usize::from_str_radix(sz_hex, 16) else {
+            break;
+        };
+        pos += crlf + 2;
+        if len == 0 || pos + len > raw.len() {
+            break;
+        }
+        out.extend_from_slice(&raw[pos..pos + len]);
+        pos += len + 2;
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn http_get_bytes(start_url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    use std::io::{Read, Write};
+    let mut url = start_url.to_string();
+    let connector = native_tls::TlsConnector::new().map_err(|e| format!("TLS: {e}"))?;
+
+    for _ in 0..6 {
+        let parsed = url::Url::parse(&url).map_err(|_| "URL inválida".to_string())?;
+        let host = parsed.host_str().ok_or_else(|| "Host inválido".to_string())?;
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        let path_q = match parsed.query() {
+            Some(q) => format!("{}?{q}", parsed.path()),
+            None => parsed.path().to_string(),
+        };
+
+        let tcp = TcpStream::connect((host, port))
+            .map_err(|e| format!("Falha ao conectar em {host}: {e}"))?;
+        let _ = tcp.set_read_timeout(Some(Duration::from_secs(25)));
+        let _ = tcp.set_write_timeout(Some(Duration::from_secs(15)));
+        let mut tls = connector
+            .connect(host, tcp)
+            .map_err(|e| format!("Falha TLS em {host}: {e}"))?;
+
+        let req = format!(
+            "GET {path_q} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: ObstructTorFetcher/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+        );
+        tls.write_all(req.as_bytes())
+            .map_err(|e| format!("Falha ao enviar requisição: {e}"))?;
+
+        let mut resp = Vec::new();
+        let mut buf = [0u8; 32 * 1024];
+        loop {
+            match tls.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if resp.len() + n > max_bytes + 65536 {
+                        return Err("Arquivo baixado excede o limite de segurança.".to_string());
+                    }
+                    resp.extend_from_slice(&buf[..n]);
+                }
+                Err(e) => return Err(format!("Falha ao ler resposta de {host}: {e}")),
+            }
+        }
+
+        let Some(hdr_end) = resp.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return Err("Resposta HTTP inválida.".to_string());
+        };
+        let hdr_str = String::from_utf8_lossy(&resp[..hdr_end]);
+        let mut lines = hdr_str.lines();
+        let status_line = lines.next().unwrap_or("");
+        let status: u16 = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+
+        let mut location: Option<String> = None;
+        let mut chunked = false;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                let kl = k.trim().to_ascii_lowercase();
+                if kl == "location" {
+                    location = Some(v.trim().to_string());
+                } else if kl == "transfer-encoding" && v.to_ascii_lowercase().contains("chunked") {
+                    chunked = true;
+                }
+            }
+        }
+
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if let Some(loc) = location {
+                url = parsed.join(&loc).map(|u| u.to_string()).unwrap_or(loc);
+                continue;
+            }
+        }
+        if status >= 400 || status == 0 {
+            return Err(format!("Servidor retornou HTTP {status}."));
+        }
+        let body = &resp[hdr_end + 4..];
+        let out = if chunked { parse_chunked_body(body) } else { body.to_vec() };
+        if out.len() > max_bytes {
+            return Err("Arquivo baixado excede o limite de segurança.".to_string());
+        }
+        return Ok(out);
+    }
+
+    Err("Muitos redirecionamentos ao baixar pacote Tor.".to_string())
+}
+
 fn discover_latest_expert_bundle_url() -> String {
-    if let Ok(bytes) = winhttp_get_bytes("https://www.torproject.org/download/tor/", 2 * 1024 * 1024) {
+    let arch_needle = if cfg!(target_os = "windows") {
+        "tor-expert-bundle-windows-x86_64-"
+    } else {
+        "tor-expert-bundle-linux-x86_64-"
+    };
+    if let Ok(bytes) = http_get_bytes("https://www.torproject.org/download/tor/", 2 * 1024 * 1024) {
         let html = String::from_utf8_lossy(&bytes);
         for prefix in [
             "https://dist.torproject.org/torbrowser/",
@@ -351,8 +497,7 @@ fn discover_latest_expert_bundle_url() -> String {
                 let tail = &rest[pos..];
                 if let Some(end) = tail.find('"').or_else(|| tail.find('\'')) {
                     let cand = &tail[..end];
-                    if cand.contains("tor-expert-bundle-windows-x86_64-") && cand.ends_with(".tar.gz")
-                    {
+                    if cand.contains(arch_needle) && cand.ends_with(".tar.gz") {
                         return cand.to_string();
                     }
                 }
@@ -449,6 +594,13 @@ fn extract_tar_gz(bytes: &[u8], dest_dir: &Path) -> Result<(), String> {
             }
             std::fs::write(&out_path, payload)
                 .map_err(|e| format!("Falha ao gravar arquivo Tor {}: {e}", out_path.display()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if out_path.file_name().and_then(|n| n.to_str()) == Some("tor") {
+                    let _ = std::fs::set_permissions(&out_path, std::fs::Permissions::from_mode(0o755));
+                }
+            }
         }
     }
 
@@ -474,7 +626,7 @@ pub fn spawn_tor_installer(data_dir: PathBuf, proxy: EventLoopProxy<BrowserEvent
             ..Default::default()
         });
 
-        let bytes = match winhttp_get_bytes(&url, 64 * 1024 * 1024) {
+        let bytes = match http_get_bytes(&url, 64 * 1024 * 1024) {
             Ok(b) => b,
             Err(e) => {
                 send(TorInstallState {

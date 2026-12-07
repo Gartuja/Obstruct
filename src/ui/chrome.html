@@ -228,6 +228,75 @@
 
   .spin { width: 13px; height: 13px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: sp 0.7s linear infinite; }
   @keyframes sp { to { transform: rotate(360deg); } }
+
+  /* Floating Stage for Omnibox Search Dropdown & Recent Downloads Popover */
+  .popover-stage {
+    display: none; position: relative; flex: 1; background: var(--bg-bar);
+    padding: 6px 12px 10px; border-bottom: 1px solid var(--border); overflow: visible;
+  }
+  .popover-stage.show { display: block; }
+
+  .omnibox-dropdown {
+    display: none; position: absolute; top: 4px;
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45); overflow: hidden;
+  }
+  .omnibox-dropdown.show { display: block; }
+  .omni-head {
+    padding: 6px 12px; font-size: 11px; font-weight: 600; color: var(--text-muted);
+    letter-spacing: 0.02em; border-bottom: 1px solid var(--border);
+  }
+  .omni-item {
+    height: 34px; padding: 0 8px 0 12px; display: flex; align-items: center; gap: 9px;
+    cursor: pointer; font-size: 12.5px; color: var(--text-main);
+  }
+  .omni-item:hover, .omni-item.sel { background: var(--bg-tab-hover); }
+  .omni-item svg { width: 14px; height: 14px; color: var(--text-muted); flex-shrink: 0; }
+  .omni-item-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+  .omni-del {
+    width: 24px; height: 24px; border-radius: 6px; color: var(--text-muted); flex-shrink: 0;
+  }
+  .omni-del:hover { background: var(--danger-soft); color: var(--danger); }
+  .omni-del svg { width: 12px; height: 12px; color: inherit; }
+
+  .downloads-popover {
+    display: none; width: 344px; margin-left: auto;
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.48); overflow: hidden;
+  }
+  .downloads-popover.show { display: flex; flex-direction: column; }
+  .dl-pop-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 14px 10px; border-bottom: 1px solid var(--border);
+  }
+  .dl-pop-head h3 { font-size: 14px; font-weight: 600; color: var(--text-main); }
+  .dl-close-btn {
+    width: 26px; height: 26px; border-radius: 999px; color: var(--accent-text);
+    border: 1.5px solid rgba(94, 234, 212, 0.55);
+  }
+  .dl-close-btn:hover { background: var(--accent-soft); }
+  .dl-close-btn svg { width: 13px; height: 13px; }
+  .dl-pop-list { max-height: 170px; overflow-y: auto; padding: 6px 8px; }
+  .dl-pop-item {
+    display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 9px; cursor: pointer;
+  }
+  .dl-pop-item:hover { background: var(--bg-tab-hover); }
+  .dl-pop-ico { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .dl-pop-meta { flex: 1; min-width: 0; }
+  .dl-pop-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dl-pop-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dl-pop-acts { display: flex; align-items: center; gap: 2px; opacity: 0.7; flex-shrink: 0; }
+  .dl-pop-item:hover .dl-pop-acts { opacity: 1; }
+  .dl-act-btn { width: 24px; height: 24px; border-radius: 6px; color: var(--text-muted); }
+  .dl-act-btn:hover { background: var(--bg-pill); color: var(--text-main); }
+  .dl-act-btn.del:hover { background: var(--danger-soft); color: var(--danger); }
+  .dl-act-btn svg { width: 13px; height: 13px; }
+  .dl-pop-foot {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 14px; border-top: 1px solid var(--border); font-size: 13px; font-weight: 500; cursor: pointer;
+  }
+  .dl-pop-foot:hover { background: var(--bg-tab-hover); }
+  .dl-pop-foot svg { width: 15px; height: 15px; color: var(--text-muted); }
 </style>
 </head>
 <body>
@@ -293,7 +362,7 @@
       <button class="nav-btn tor" title="Nova aba com Tor / SOCKS5 (Ctrl+Shift+O)" onclick="send({cmd:'new_tab', private:true, tor:true})">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7a5 5 0 0 1 0 10"/><path d="M12 10a2 2 0 0 1 0 4"/></svg>
       </button>
-      <button class="nav-btn" title="Downloads (Ctrl+J)" onclick="send({cmd:'open_internal', page:'obstruct://downloads'})">
+      <button class="nav-btn" title="Downloads (Ctrl+J)" onclick="send({cmd:'toggle_downloads_popover'})">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 20h16"/></svg>
         <span id="dl-dot" class="dot-ind"></span>
       </button>
@@ -357,22 +426,148 @@
       </div>
     </div>
   </div>
+
+  <div id="popover-stage" class="popover-stage" onclick="if (event.target.id==='popover-stage') { closeOmniDrop(); send({cmd:'close_popovers'}); }">
+    <div id="omnibox-dropdown" class="omnibox-dropdown"></div>
+    <div id="downloads-popover" class="downloads-popover"></div>
+  </div>
 </div>
 
 <script>
   function send(obj) { if (window.ipc) window.ipc.postMessage(JSON.stringify(obj)); }
   const omnibox = document.getElementById('omnibox');
+  let SEARCH_HISTORY = [];
+  let OMNI_FOCUSED = false;
+  let OMNI_USER_TYPED = false;
+  let OMNI_SEL = -1;
+  let LAST_OMNI_H = 0;
+  let OMNI_ITEMS = [];
+
+  function setOmniHeight(h) {
+    if (h !== LAST_OMNI_H) {
+      LAST_OMNI_H = h;
+      send({ cmd: 'set_omnibox_dropdown', height: h });
+    }
+  }
+
+  function closeOmniDrop() {
+    OMNI_FOCUSED = false;
+    OMNI_USER_TYPED = false;
+    OMNI_SEL = -1;
+    const dd = document.getElementById('omnibox-dropdown');
+    if (dd) dd.classList.remove('show');
+    syncStageVisibility();
+    setOmniHeight(0);
+  }
+
+  function syncStageVisibility() {
+    const dd = document.getElementById('omnibox-dropdown');
+    const dlp = document.getElementById('downloads-popover');
+    const stage = document.getElementById('popover-stage');
+    if (stage) {
+      stage.classList.toggle('show', (dd && dd.classList.contains('show')) || (dlp && dlp.classList.contains('show')));
+    }
+  }
+
+  function renderOmniDropdown() {
+    const dd = document.getElementById('omnibox-dropdown');
+    if (!dd) return;
+    if (!OMNI_FOCUSED || !Array.isArray(SEARCH_HISTORY) || SEARCH_HISTORY.length === 0) {
+      dd.classList.remove('show');
+      OMNI_ITEMS = [];
+      syncStageVisibility();
+      setOmniHeight(0);
+      return;
+    }
+
+    const q = OMNI_USER_TYPED ? omnibox.value.trim().toLowerCase() : '';
+    OMNI_ITEMS = (q ? SEARCH_HISTORY.filter(x => x.toLowerCase().includes(q)) : SEARCH_HISTORY).slice(0, 6);
+    if (OMNI_ITEMS.length === 0) {
+      dd.classList.remove('show');
+      syncStageVisibility();
+      setOmniHeight(0);
+      return;
+    }
+    if (OMNI_SEL >= OMNI_ITEMS.length) OMNI_SEL = -1;
+
+    const wrap = document.querySelector('.omnibox-wrap');
+    if (wrap) {
+      const r = wrap.getBoundingClientRect();
+      dd.style.left = Math.max(8, Math.round(r.left)) + 'px';
+      dd.style.width = Math.max(240, Math.round(r.width)) + 'px';
+    }
+
+    dd.innerHTML = `<div class="omni-head">Últimas pesquisas</div>` + OMNI_ITEMS.map((item, idx) => `
+      <div class="omni-item ${OMNI_SEL === idx ? 'sel' : ''}" onmousedown="event.preventDefault(); pickOmniSearch(${idx})">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+        <span class="omni-item-text">${esc(item)}</span>
+        <button class="omni-del" title="Remover pesquisa" onmousedown="event.preventDefault(); event.stopPropagation(); deleteOmniSearch(${idx})">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+    `).join('');
+
+    dd.classList.add('show');
+    syncStageVisibility();
+    setOmniHeight(OMNI_ITEMS.length * 34 + 42);
+  }
+
+  function pickOmniSearch(idx) {
+    const q = OMNI_ITEMS[idx];
+    if (!q) return;
+    omnibox.value = q;
+    closeOmniDrop();
+    omnibox.blur();
+    send({ cmd: 'navigate_active', input: q });
+  }
+
+  function deleteOmniSearch(idx) {
+    const q = OMNI_ITEMS[idx];
+    if (!q) return;
+    SEARCH_HISTORY = SEARCH_HISTORY.filter(x => x !== q);
+    send({ cmd: 'remove_search_query', query: q });
+    renderOmniDropdown();
+    setTimeout(() => omnibox.focus(), 0);
+  }
+
   omnibox.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
+    if (e.key === 'ArrowDown' && OMNI_ITEMS.length > 0) {
       e.preventDefault();
-      const val = omnibox.value.trim();
+      OMNI_SEL = (OMNI_SEL + 1) % OMNI_ITEMS.length;
+      renderOmniDropdown();
+    } else if (e.key === 'ArrowUp' && OMNI_ITEMS.length > 0) {
+      e.preventDefault();
+      OMNI_SEL = OMNI_SEL <= 0 ? OMNI_ITEMS.length - 1 : OMNI_SEL - 1;
+      renderOmniDropdown();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const val = (OMNI_SEL >= 0 && OMNI_ITEMS[OMNI_SEL]) ? OMNI_ITEMS[OMNI_SEL] : omnibox.value.trim();
+      closeOmniDrop();
       omnibox.blur();
       send({ cmd: 'navigate_active', input: val });
     } else if (e.key === 'Escape') {
+      closeOmniDrop();
       omnibox.blur();
     }
   });
-  omnibox.addEventListener('focus', () => setTimeout(() => omnibox.select(), 0));
+  omnibox.addEventListener('focus', () => {
+    OMNI_FOCUSED = true;
+    OMNI_USER_TYPED = false;
+    OMNI_SEL = -1;
+    setTimeout(() => omnibox.select(), 0);
+    renderOmniDropdown();
+  });
+  omnibox.addEventListener('input', () => {
+    OMNI_FOCUSED = true;
+    OMNI_USER_TYPED = true;
+    OMNI_SEL = -1;
+    renderOmniDropdown();
+  });
+  omnibox.addEventListener('blur', () => {
+    setTimeout(() => {
+      if (document.activeElement !== omnibox) closeOmniDrop();
+    }, 90);
+  });
   window.focusOmnibox = function() { omnibox.focus(); omnibox.select(); };
 
   const tabRow = document.getElementById('tab-row');
@@ -403,8 +598,88 @@
     return (mb / 1024).toFixed(1).replace(/\.0$/, '') + ' GB';
   }
 
+  function fmtBytes(b) {
+    if (!b || b <= 0) return '';
+    if (b < 1024) return b + ' B';
+    if (b < 1024 * 1024) return Math.round(b / 1024) + ' KB';
+    return (b / (1024 * 1024)).toFixed(1).replace(/\.0$/, '') + ' MB';
+  }
+
+  function fmtRelTime(epochSecs) {
+    if (!epochSecs) return '';
+    const diff = Math.max(0, Math.floor(Date.now() / 1000) - epochSecs);
+    if (diff < 60) return 'agora mesmo';
+    const mins = Math.floor(diff / 60);
+    if (mins < 60) return mins + (mins === 1 ? ' minuto atrás' : ' minutos atrás');
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return hrs + (hrs === 1 ? ' hora atrás' : ' horas atrás');
+    const days = Math.floor(hrs / 24);
+    return days + (days === 1 ? ' dia atrás' : ' dias atrás');
+  }
+
+  function fileIconSvg(name) {
+    const low = String(name || '').toLowerCase();
+    if (/\.(zip|7z|rar|tar|gz|xz)$/.test(low)) {
+      return '<svg viewBox="0 0 24 24" width="22" height="22" fill="none"><path d="M3 6a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z" fill="#eab308" fill-opacity="0.24" stroke="#facc15" stroke-width="1.6"/><path d="M11 8v8M9.5 10h3M9.5 13h3" stroke="#fde047" stroke-width="1.5" stroke-linecap="round"/></svg>';
+    }
+    return '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="var(--accent-text)" stroke-width="1.7"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
+  }
+
+  let POPOVER_DOWNLOADS = [];
+  function renderDownloadsPopover(state) {
+    const el = document.getElementById('downloads-popover');
+    if (!el) return;
+    if (!state.downloads_popover_open) {
+      el.classList.remove('show');
+      syncStageVisibility();
+      return;
+    }
+    POPOVER_DOWNLOADS = (state.downloads || []).slice(0, 6);
+    const rows = POPOVER_DOWNLOADS.length === 0
+      ? '<div style="padding:18px 12px;text-align:center;color:var(--text-muted);font-size:12.5px">Nenhum download recente.</div>'
+      : POPOVER_DOWNLOADS.map((d, i) => {
+          let sub = d.status || '';
+          if (d.status === 'Concluído') {
+            const sz = fmtBytes(d.bytes);
+            const rel = fmtRelTime(d.epoch_secs);
+            sub = [sz, rel].filter(Boolean).join(' • ') || 'Concluído';
+          }
+          const canReveal = !!d.path && d.status !== 'Excluído';
+          return `
+            <div class="dl-pop-item" onclick="if (${i} < POPOVER_DOWNLOADS.length) { const it=POPOVER_DOWNLOADS[${i}]; if(it.path && it.status!=='Excluído') send({cmd:'open_download', path:it.path}); }">
+              <div class="dl-pop-ico">${fileIconSvg(d.filename)}</div>
+              <div class="dl-pop-meta">
+                <div class="dl-pop-name">${esc(d.filename)}</div>
+                <div class="dl-pop-sub">${esc(sub)}</div>
+              </div>
+              <div class="dl-pop-acts">
+                ${canReveal ? `<button class="dl-act-btn" title="Mostrar na pasta" onclick="event.stopPropagation(); send({cmd:'reveal_download', path:POPOVER_DOWNLOADS[${i}].path})"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg></button>` : ''}
+                <button class="dl-act-btn del" title="Remover do histórico" onclick="event.stopPropagation(); send({cmd:'remove_download', id:POPOVER_DOWNLOADS[${i}].id})"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+    el.innerHTML = `
+      <div class="dl-pop-head">
+        <h3>Histórico de downloads recentes</h3>
+        <button class="dl-close-btn" title="Fechar" onclick="send({cmd:'close_popovers'})">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="dl-pop-list">${rows}</div>
+      <div class="dl-pop-foot" onclick="send({cmd:'open_internal', page:'obstruct://downloads'})">
+        <span>Histórico completo de downloads</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/></svg>
+      </div>
+    `;
+    el.classList.add('show');
+    syncStageVisibility();
+  }
+
   window.__OBSTRUCT_CHROME__ = function(state) {
     const s = state.settings;
+    SEARCH_HISTORY = Array.isArray(state.search_history) ? state.search_history : [];
     document.documentElement.setAttribute('data-theme', state.theme || 'dark');
 
     const asleep = state.hibernated_tabs || 0;
@@ -579,6 +854,8 @@
     }
 
     document.getElementById('dl-dot').classList.toggle('show', !!state.has_recent_download);
+    renderDownloadsPopover(state);
+    if (OMNI_FOCUSED) renderOmniDropdown();
 
     const promptBar = document.getElementById('prompt-bar');
     const promptMsg = document.getElementById('prompt-msg');

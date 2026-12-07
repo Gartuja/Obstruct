@@ -233,7 +233,7 @@ pub struct HistoryEntry {
     pub epoch_secs: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadEntry {
     pub id: u64,
     pub filename: String,
@@ -241,6 +241,19 @@ pub struct DownloadEntry {
     pub path: String,
     pub status: String,
     pub is_dangerous: bool,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub timestamp: String,
+    #[serde(default)]
+    pub epoch_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClosedTabEntry {
+    pub title: String,
+    pub url: String,
+    pub timestamp: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -249,6 +262,8 @@ pub struct PersistentStore {
     pub settings: Settings,
     pub bookmarks: Vec<Bookmark>,
     pub history: Vec<HistoryEntry>,
+    pub search_history: Vec<String>,
+    pub downloads: Vec<DownloadEntry>,
 }
 
 impl PersistentStore {
@@ -269,7 +284,11 @@ impl PersistentStore {
     }
 
     pub fn webview_data_dir() -> PathBuf {
-        Self::data_dir().join("WebView2")
+        Self::data_dir().join(if cfg!(target_os = "windows") {
+            "WebView2"
+        } else {
+            "WebKit"
+        })
     }
 
     pub fn store_path() -> PathBuf {
@@ -292,6 +311,7 @@ impl PersistentStore {
         if let Ok(raw) = fs::read_to_string(&path) {
             if let Ok(mut store) = serde_json::from_str::<PersistentStore>(&raw) {
                 store.prune_history();
+                sync_downloads_disk_state(&mut store.downloads);
                 return store;
             }
         }
@@ -320,6 +340,8 @@ impl PersistentStore {
                 },
             ],
             history: Vec::new(),
+            search_history: Vec::new(),
+            downloads: Vec::new(),
         }
     }
 
@@ -382,6 +404,67 @@ impl PersistentStore {
             self.history.truncate(400);
         }
         self.save();
+    }
+
+    pub fn push_search_query(&mut self, query: &str) -> bool {
+        if self.settings.history_retention == HistoryRetention::Never {
+            return false;
+        }
+        let clean = query.trim();
+        if clean.is_empty() || clean.len() > 200 {
+            return false;
+        }
+        self.search_history
+            .retain(|q| !q.eq_ignore_ascii_case(clean));
+        self.search_history.insert(0, clean.to_string());
+        if self.search_history.len() > 30 {
+            self.search_history.truncate(30);
+        }
+        true
+    }
+
+    pub fn add_search_history(&mut self, query: &str) {
+        if self.push_search_query(query) {
+            self.save();
+        }
+    }
+
+    pub fn remove_search_history(&mut self, query: &str) {
+        let before = self.search_history.len();
+        self.search_history.retain(|q| q != query);
+        if self.search_history.len() != before {
+            self.save();
+        }
+    }
+
+    pub fn remove_history_items(&mut self, items: &[(String, String, u64)]) -> usize {
+        if items.is_empty() {
+            return 0;
+        }
+        let before = self.history.len();
+        self.history.retain(|h| {
+            !items.iter().any(|(u, ts, ep)| {
+                h.url == *u && (h.epoch_secs == *ep || h.timestamp == *ts)
+            })
+        });
+        let removed = before.saturating_sub(self.history.len());
+        if removed > 0 {
+            self.save();
+        }
+        removed
+    }
+}
+
+pub fn sync_downloads_disk_state(list: &mut [DownloadEntry]) {
+    for d in list.iter_mut() {
+        if d.status == "Concluído" && !d.path.is_empty() && !std::path::Path::new(&d.path).exists() {
+            d.status = "Excluído".to_string();
+        }
+        if d.bytes == 0 && d.status == "Concluído" && !d.path.is_empty() {
+            if let Ok(meta) = std::fs::metadata(&d.path) {
+                d.bytes = meta.len();
+            }
+        }
     }
 }
 
@@ -606,14 +689,15 @@ pub fn internal_page_title(url: &str) -> Option<&'static str> {
     }
 }
 
-fn unix_now_secs() -> u64 {
+pub fn unix_now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
 }
 
-fn format_local_time() -> String {
+#[cfg(target_os = "windows")]
+pub fn format_local_time() -> String {
     unsafe {
         let st = windows::Win32::System::SystemInformation::GetLocalTime();
         format!(
@@ -623,9 +707,28 @@ fn format_local_time() -> String {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
+pub fn format_local_time() -> String {
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm = std::mem::zeroed::<libc::tm>();
+        if !libc::localtime_r(&now, &mut tm).is_null() {
+            return format!(
+                "{:02}/{:02}/{:04} {:02}:{:02}",
+                tm.tm_mday,
+                tm.tm_mon + 1,
+                tm.tm_year + 1900,
+                tm.tm_hour,
+                tm.tm_min
+            );
+        }
+    }
+    "01/01/1970 00:00".to_string()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::TabRuntime;
+    use super::{DownloadEntry, PersistentStore, TabRuntime, sync_downloads_disk_state};
 
     #[test]
     fn sync_nav_flags_combines_internal_and_webview_stacks() {
@@ -652,5 +755,32 @@ mod tests {
         tab.internal_forward.push("https://www.youtube.com/watch?v=abc".to_string());
         tab.sync_nav_flags();
         assert!(tab.can_go_forward);
+    }
+
+    #[test]
+    fn search_history_deduplicates_and_caps() {
+        let mut store = PersistentStore::default();
+        assert!(store.push_search_query("rust browser"));
+        assert!(store.push_search_query("linux download"));
+        assert!(store.push_search_query("RUST BROWSER"));
+        assert_eq!(store.search_history, vec!["RUST BROWSER", "linux download"]);
+        assert!(!store.push_search_query("   "));
+    }
+
+    #[test]
+    fn marks_missing_completed_downloads_deleted() {
+        let mut list = vec![DownloadEntry {
+            id: 1,
+            filename: "gone.zip".to_string(),
+            url: "https://example.org/gone.zip".to_string(),
+            path: "C:\\nonexistent\\gone_obstruct_test_12345.zip".to_string(),
+            status: "Concluído".to_string(),
+            is_dangerous: false,
+            bytes: 1200,
+            timestamp: "07/12/2026 17:00".to_string(),
+            epoch_secs: 100,
+        }];
+        sync_downloads_disk_state(&mut list);
+        assert_eq!(list[0].status, "Excluído");
     }
 }

@@ -736,6 +736,40 @@ pub fn has_punycode(host: &str) -> bool {
         .any(|label| label.to_ascii_lowercase().starts_with("xn--"))
 }
 
+pub fn looks_like_url_host(trimmed: &str) -> bool {
+    let no_spaces = !trimmed.contains(char::is_whitespace);
+    let host_part = trimmed.split('/').next().unwrap_or("");
+    no_spaces
+        && (host_part.eq_ignore_ascii_case("localhost")
+            || host_part.to_ascii_lowercase().starts_with("localhost:")
+            || (host_part.contains('.')
+                && !host_part.starts_with('.')
+                && !host_part.ends_with('.')))
+}
+
+/// Returns true when user input in an omnibox or search bar represents a web search query
+/// rather than a direct URL or internal page.
+pub fn is_search_query(input: &str) -> bool {
+    let trimmed = input.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("obstruct://")
+        || trimmed.starts_with("tor://")
+        || trimmed.starts_with("about:")
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("javascript:")
+        || lower.starts_with("vbscript:")
+        || lower.starts_with("data:")
+    {
+        return false;
+    }
+    !looks_like_url_host(trimmed)
+}
+
 pub fn resolve_omnibox_input(input: &str, engine: SearchEngine) -> String {
     let mut trimmed = input.trim();
     if trimmed.is_empty() {
@@ -757,16 +791,8 @@ pub fn resolve_omnibox_input(input: &str, engine: SearchEngine) -> String {
         return trimmed.to_string();
     }
 
-    let no_spaces = !trimmed.contains(char::is_whitespace);
-    let host_part = trimmed.split('/').next().unwrap_or("");
-    let looks_like_domain = no_spaces
-        && (host_part.eq_ignore_ascii_case("localhost")
-            || host_part.to_ascii_lowercase().starts_with("localhost:")
-            || (host_part.contains('.')
-                && !host_part.starts_with('.')
-                && !host_part.ends_with('.')));
-
-    if looks_like_domain {
+    if looks_like_url_host(trimmed) {
+        let host_part = trimmed.split('/').next().unwrap_or("");
         let base_host = host_part
             .split(':')
             .next()

@@ -1,21 +1,7 @@
-use crate::security::{self, CookiePolicy, ResourceEvalConfig, ShieldMode};
+use crate::security::{self, CookiePolicy, ShieldMode};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 use tao::event_loop::EventLoopProxy;
-use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use webview2_com::{
-    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
-    FaviconChangedEventHandler, HistoryChangedEventHandler,
-    IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
-    LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
-    ServerCertificateErrorDetectedEventHandler, TrySuspendCompletedHandler,
-    WebResourceRequestedEventHandler, take_pwstr, wait_with_pump,
-};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
-use windows::Win32::UI::Shell::SHCreateMemStream;
-use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
-use wry::WebViewExtWindows;
 
 #[derive(Debug, Clone)]
 pub struct ShieldPolicy {
@@ -460,6 +446,95 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
       onDocReady();
     }}
 
+    if (FLAGS.cosmetic && !isPausedHost) {{
+      const matchBlockedJsUrl = (raw) => {{
+        try {{
+          const s = String(raw || '');
+          const u = new URL(s, location.href);
+          const h = u.hostname.toLowerCase();
+          const p = u.pathname.toLowerCase();
+          const blockHosts = [
+            'doubleclick.net', 'googlesyndication.com', 'googleadservices.com',
+            'imasdk.googleapis.com', '2mdn.net', 'adservice.google.com',
+            'google-analytics.com', 'googletagmanager.com', 'hotjar.com',
+            'taboola.com', 'outbrain.com', 'criteo.com'
+          ];
+          if (blockHosts.some(b => h === b || h.endsWith('.' + b))) return h;
+          if ((h === 'youtube.com' || h.endsWith('.youtube.com') || h.endsWith('.youtube-nocookie.com'))
+              && (p.includes('/pagead/') || p.startsWith('/ptracking') || p.startsWith('/api/stats/ads')
+                  || p.startsWith('/api/stats/atr') || p.startsWith('/get_midroll_info')
+                  || p.startsWith('/pcs/activeview') || p.includes('/player/ad_break'))) {{
+            return 'youtube.com (ads)';
+          }}
+          if ((h === 'googlevideo.com' || h.endsWith('.googlevideo.com')) && p.includes('/videoplayback')) {{
+            const sp = u.searchParams;
+            if (sp.has('oad') || sp.has('adformat') || (sp.get('ctier') || '').toLowerCase() === 'l') {{
+              return 'googlevideo.com (ads)';
+            }}
+          }}
+        }} catch (_) {{}}
+        return null;
+      }};
+      const reportJsBlock = (dom) => {{
+        try {{
+          if (dom && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.obstructShield) {{
+            window.webkit.messageHandlers.obstructShield.postMessage(dom);
+          }}
+        }} catch (_) {{}}
+      }};
+      try {{
+        const origFetch = window.fetch;
+        if (typeof origFetch === 'function') {{
+          window.fetch = function(input, init) {{
+            const url = (input && typeof input === 'object' && 'url' in input) ? input.url : input;
+            const hit = matchBlockedJsUrl(url);
+            if (hit) {{
+              reportJsBlock(hit);
+              return Promise.resolve(new Response('{{}}', {{ status: 200, headers: {{ 'Content-Type': 'application/json' }} }}));
+            }}
+            return origFetch.apply(this, arguments);
+          }};
+        }}
+      }} catch (_) {{}}
+      try {{
+        const origOpen = XMLHttpRequest.prototype.open;
+        XMLHttpRequest.prototype.open = function(method, url) {{
+          const hit = matchBlockedJsUrl(url);
+          if (hit) {{
+            this.__obstructBlocked = hit;
+            reportJsBlock(hit);
+            return;
+          }}
+          return origOpen.apply(this, arguments);
+        }};
+        const origSend = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.send = function() {{
+          if (this.__obstructBlocked) {{
+            try {{
+              Object.defineProperty(this, 'status', {{ value: 200, configurable: true }});
+              Object.defineProperty(this, 'readyState', {{ value: 4, configurable: true }});
+              Object.defineProperty(this, 'responseText', {{ value: '{{}}', configurable: true }});
+            }} catch (_) {{}}
+            return;
+          }}
+          return origSend.apply(this, arguments);
+        }};
+      }} catch (_) {{}}
+      try {{
+        if (typeof navigator.sendBeacon === 'function') {{
+          const origBeacon = navigator.sendBeacon.bind(navigator);
+          navigator.sendBeacon = function(url, data) {{
+            const hit = matchBlockedJsUrl(url);
+            if (hit) {{
+              reportJsBlock(hit);
+              return true;
+            }}
+            return origBeacon(url, data);
+          }};
+        }}
+      }} catch (_) {{}}
+    }}
+
     if (FLAGS.cosmetic && !isPausedHost && isYoutubeHost) {{
       window.addEventListener('yt-navigate-finish', () => {{
         applyDomStyles();
@@ -492,7 +567,68 @@ pub fn format_accept_language(policy: &ShieldPolicy) -> String {
     parts.join(",")
 }
 
-pub fn suspend_webview(webview: &wry::WebView) {
+#[cfg(target_os = "windows")]
+mod platform {
+    use super::*;
+    use crate::security::ResourceEvalConfig;
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    use webview2_com::{
+        AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+        CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
+        FaviconChangedEventHandler, HistoryChangedEventHandler,
+        IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
+        LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
+        ServerCertificateErrorDetectedEventHandler, TrySuspendCompletedHandler,
+        WebResourceRequestedEventHandler, take_pwstr, wait_with_pump,
+    };
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+    use windows::Win32::UI::Shell::SHCreateMemStream;
+    use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
+    use wry::WebViewExtWindows;
+
+    pub fn open_downloaded_file(path: &str) {
+        if std::path::Path::new(path).exists() {
+            let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+        }
+    }
+
+    pub fn reveal_download_in_folder(path: &str) {
+        let arg = format!("/select,{path}");
+        let _ = std::process::Command::new("explorer.exe").arg(arg).spawn();
+    }
+
+    pub fn copy_text_to_clipboard(text: &str) -> bool {
+        const CF_UNICODETEXT_ID: u32 = 13;
+        let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let byte_len = utf16.len() * std::mem::size_of::<u16>();
+        unsafe {
+            if OpenClipboard(None).is_err() {
+                return false;
+            }
+            let _ = EmptyClipboard();
+            let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) else {
+                let _ = CloseClipboard();
+                return false;
+            };
+            let ptr = GlobalLock(hmem) as *mut u16;
+            if ptr.is_null() {
+                let _ = CloseClipboard();
+                return false;
+            }
+            std::ptr::copy_nonoverlapping(utf16.as_ptr(), ptr, utf16.len());
+            let _ = GlobalUnlock(hmem);
+            let ok = SetClipboardData(CF_UNICODETEXT_ID, Some(HANDLE(hmem.0))).is_ok();
+            let _ = CloseClipboard();
+            ok
+        }
+    }
+
+    pub fn suspend_webview(webview: &wry::WebView) {
     let icore = webview.webview();
     unsafe {
         if let Ok(wv3) = icore.cast::<ICoreWebView2_3>() {
@@ -1070,3 +1206,269 @@ fn attach_shortcuts(controller: &ICoreWebView2Controller, proxy: EventLoopProxy<
         );
     }
 }
+}
+
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::*;
+    use std::cell::RefCell;
+    use std::path::Path;
+    use webkit2gtk::{
+        CookieAcceptPolicy, CookieManagerExt, LoadEvent, SettingsExt,
+        UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime,
+        WebViewExt, WebsiteDataManagerExt,
+    };
+    use wry::WebViewExtUnix;
+
+    thread_local! {
+        static LINUX_TAB_SCRIPTS: RefCell<HashMap<u64, UserScript>> = RefCell::new(HashMap::new());
+    }
+
+    pub fn open_downloaded_file(path: &str) {
+        if Path::new(path).exists() {
+            let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+        }
+    }
+
+    pub fn reveal_download_in_folder(path: &str) {
+        let target = Path::new(path)
+            .parent()
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| Path::new("."));
+        let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+    }
+
+    pub fn copy_text_to_clipboard(text: &str) -> bool {
+        let cb = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+        cb.set_text(text);
+        true
+    }
+
+    pub fn suspend_webview(_webview: &wry::WebView) {}
+    pub fn resume_webview(_webview: &wry::WebView) {}
+
+    pub fn is_webview_playing_audio(webview: &wry::WebView) -> bool {
+        webview.webview().is_playing_audio()
+    }
+
+    pub fn set_webview_muted(webview: &wry::WebView, muted: bool) {
+        webview.webview().set_is_muted(muted);
+    }
+
+    pub fn configure_shell_webview(_webview: &wry::WebView, _proxy: EventLoopProxy<BrowserEvent>) {}
+
+    pub fn refresh_tab_init_script(
+        tab_id: u64,
+        webview: &wry::WebView,
+        policy: &ShieldPolicy,
+        is_private: bool,
+    ) {
+        let wk = webview.webview();
+        let Some(mgr) = wk.user_content_manager() else {
+            return;
+        };
+        LINUX_TAB_SCRIPTS.with(|map| {
+            if let Some(old) = map.borrow_mut().remove(&tab_id) {
+                mgr.remove_script(&old);
+            }
+            let src = build_protection_init_script(policy, is_private);
+            let script = UserScript::new(
+                &src,
+                UserContentInjectedFrames::AllFrames,
+                UserScriptInjectionTime::Start,
+                &[],
+                &[],
+            );
+            mgr.add_script(&script);
+            map.borrow_mut().insert(tab_id, script);
+        });
+    }
+
+    pub fn apply_dynamic_settings_to_tab(
+        tab_id: u64,
+        webview: &wry::WebView,
+        policy: &ShieldPolicy,
+        is_private: bool,
+    ) {
+        let wk = webview.webview();
+        if let Some(settings) = WebViewExt::settings(&wk) {
+            settings.set_enable_back_forward_navigation_gestures(policy.swipe_navigation);
+            let block_js = policy.block_scripts
+                || wk
+                    .uri()
+                    .and_then(|u| security::extract_host(u.as_str()))
+                    .is_some_and(|h| policy.site_script_blocks.contains(&h));
+            settings.set_enable_javascript(!block_js);
+        }
+        if let Some(wdm) = wk.website_data_manager() {
+            wdm.set_itp_enabled(true);
+            if let Some(cm) = wdm.cookie_manager() {
+                let pol = match policy.cookie_policy {
+                    CookiePolicy::AllowAll => CookieAcceptPolicy::Always,
+                    CookiePolicy::BlockThirdParty => CookieAcceptPolicy::NoThirdParty,
+                    CookiePolicy::BlockAll => CookieAcceptPolicy::Never,
+                };
+                cm.set_accept_policy(pol);
+            }
+        }
+        refresh_tab_init_script(tab_id, webview, policy, is_private);
+    }
+
+    pub fn configure_tab_webview(
+        tab_id: u64,
+        is_private: bool,
+        webview: &wry::WebView,
+        policy: Arc<RwLock<ShieldPolicy>>,
+        proxy: EventLoopProxy<BrowserEvent>,
+    ) {
+        let wk = webview.webview();
+        let snap = policy.read().map(|p| p.clone()).unwrap_or_default();
+        apply_dynamic_settings_to_tab(tab_id, webview, &snap, is_private);
+
+        if let Some(mgr) = wk.user_content_manager() {
+            let proxy_blk = proxy.clone();
+            mgr.connect_script_message_received(Some("obstructShield"), move |_, res| {
+                if let Some(js) = res.js_value() {
+                    let _ = proxy_blk.send_event(BrowserEvent::ResourceBlocked {
+                        tab_id,
+                        domain: js.to_string(),
+                    });
+                }
+            });
+            mgr.register_script_message_handler("obstructShield");
+        }
+
+        // Sync SPA/history URL + navigation flags
+        let proxy_hist = proxy.clone();
+        wk.connect_load_changed(move |wv, ev| {
+            if matches!(ev, LoadEvent::Committed | LoadEvent::Finished) {
+                let url = wv.uri().map(|u| u.to_string()).unwrap_or_default();
+                let _ = proxy_hist.send_event(BrowserEvent::HistoryChanged {
+                    tab_id,
+                    url,
+                    can_back: wv.can_go_back(),
+                    can_forward: wv.can_go_forward(),
+                });
+            }
+        });
+
+        let proxy_uri = proxy.clone();
+        wk.connect_uri_notify(move |wv| {
+            let url = wv.uri().map(|u| u.to_string()).unwrap_or_default();
+            let _ = proxy_uri.send_event(BrowserEvent::HistoryChanged {
+                tab_id,
+                url,
+                can_back: wv.can_go_back(),
+                can_forward: wv.can_go_forward(),
+            });
+        });
+
+        let proxy_tls = proxy.clone();
+        wk.connect_load_failed_with_tls_errors(move |_wv, failing_uri, _cert, _flags| {
+            let _ = proxy_tls.send_event(BrowserEvent::CertificateBlocked {
+                tab_id,
+                url: failing_uri.to_string(),
+            });
+            true
+        });
+
+        let proxy_fail = proxy.clone();
+        wk.connect_load_failed(move |_wv, _ev, failing_uri, err| {
+            let msg = err.message();
+            if !msg.contains("cancelled") && !msg.contains("canceled") {
+                let _ = proxy_fail.send_event(BrowserEvent::NavigationFailed {
+                    tab_id,
+                    url: failing_uri.to_string(),
+                });
+            }
+            false
+        });
+
+        let proxy_aud = proxy.clone();
+        wk.connect_is_playing_audio_notify(move |wv| {
+            let _ = proxy_aud.send_event(BrowserEvent::TabAudioChanged {
+                tab_id,
+                is_playing: wv.is_playing_audio(),
+                is_muted: wv.is_muted(),
+            });
+        });
+
+        let proxy_mut = proxy.clone();
+        wk.connect_is_muted_notify(move |wv| {
+            let _ = proxy_mut.send_event(BrowserEvent::TabAudioChanged {
+                tab_id,
+                is_playing: wv.is_playing_audio(),
+                is_muted: wv.is_muted(),
+            });
+        });
+    }
+
+    pub fn attach_gtk_shortcuts(gtk_win: &gtk::ApplicationWindow, proxy: EventLoopProxy<BrowserEvent>) {
+        use gdk::ModifierType;
+        use gdk::keys::constants;
+        use gtk::prelude::WidgetExt;
+
+        gtk_win.connect_key_press_event(move |_, ev| {
+            let mods = ev.state();
+            let ctrl = mods.contains(ModifierType::CONTROL_MASK);
+            let shift = mods.contains(ModifierType::SHIFT_MASK);
+            let alt = mods.contains(ModifierType::MOD1_MASK);
+            let key = ev.keyval();
+
+            let act = match (ctrl, shift, alt, key) {
+                (true, false, false, constants::t | constants::T) => Some(ShortcutAction::NewTab),
+                (true, true, false, constants::N | constants::n) => Some(ShortcutAction::NewPrivateTab),
+                (true, true, false, constants::O | constants::o) => Some(ShortcutAction::NewTorTab),
+                (true, false, false, constants::w | constants::W) => Some(ShortcutAction::CloseTab),
+                (true, false, false, constants::l | constants::L) => Some(ShortcutAction::FocusOmnibox),
+                (false, false, true, constants::d | constants::D) => Some(ShortcutAction::FocusOmnibox),
+                (true, false, false, constants::Tab) => Some(ShortcutAction::NextTab),
+                (true, true, false, constants::ISO_Left_Tab | constants::Tab) => Some(ShortcutAction::PrevTab),
+                (true, false, false, constants::r | constants::R) => Some(ShortcutAction::Reload),
+                (false, false, false, constants::F5) => Some(ShortcutAction::Reload),
+                (false, false, true, constants::Left) => Some(ShortcutAction::GoBack),
+                (false, false, true, constants::Right) => Some(ShortcutAction::GoForward),
+                (true, false, false, constants::d | constants::D) => Some(ShortcutAction::ToggleBookmark),
+                (true, false, false, constants::h | constants::H) => Some(ShortcutAction::OpenHistory),
+                (true, false, false, constants::j | constants::J) => Some(ShortcutAction::OpenDownloads),
+                (true, false, false, constants::comma) => Some(ShortcutAction::OpenSettings),
+                (true, true, false, constants::E | constants::e) => Some(ShortcutAction::HibernateInactive),
+                (false, false, false, constants::F7) => Some(ShortcutAction::ToggleCaretBrowsing),
+                (false, false, false, constants::F11) => Some(ShortcutAction::ToggleFullscreen),
+                (false, false, false, constants::F12) => Some(ShortcutAction::ToggleDevtools),
+                _ => None,
+            };
+
+            if let Some(a) = act {
+                let _ = proxy.send_event(BrowserEvent::Shortcut(a));
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+    }
+
+    pub fn sync_gtk_fixed_bounds(fixed: &gtk::Fixed, webview: &wry::WebView, rect: wry::Rect) {
+        use gtk::prelude::{FixedExt, WidgetExt};
+        let wk = webview.webview();
+        let (x, y) = match rect.position {
+            wry::dpi::Position::Logical(p) => (p.x as i32, p.y as i32),
+            wry::dpi::Position::Physical(p) => {
+                let s = (wk.scale_factor() as i32).max(1);
+                (p.x / s, p.y / s)
+            }
+        };
+        let (w, h) = match rect.size {
+            wry::dpi::Size::Logical(sz) => (sz.width as i32, sz.height as i32),
+            wry::dpi::Size::Physical(sz) => {
+                let s = (wk.scale_factor() as i32).max(1);
+                (sz.width as i32 / s, sz.height as i32 / s)
+            }
+        };
+        wk.set_size_request(w.max(1), h.max(1));
+        fixed.move_(&wk, x, y);
+        let _ = webview.set_bounds(rect);
+    }
+}
+
+pub use platform::*;

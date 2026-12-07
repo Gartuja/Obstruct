@@ -5,14 +5,14 @@
 <h1 align="center">Obstruct</h1>
 
 <p align="center">
-  Navegador Windows nativo em <strong>Rust</strong>, projetado com foco em privacidade agressiva e baixo consumo de RAM e CPU.
+  Navegador nativo para <strong>Windows e Linux</strong> em <strong>Rust</strong>, projetado com foco em privacidade agressiva e baixo consumo de RAM e CPU.
 </p>
 
 ---
 
 ## Download
 
-As versões compiladas para Windows 64-bit (<strong>Instalador</strong> e <strong>Versão Portátil .zip</strong>) estão disponíveis na seção [**Releases**](https://github.com/Gartuja/Obstruct/releases).
+As versões compiladas para **Windows 64-bit** (`Setup.exe` e `Portable-win64.zip`) e **Linux x86_64** (`.deb` e `.tar.gz`) estão disponíveis na seção [**Releases**](https://github.com/Gartuja/Obstruct/releases).
 
 ---
 
@@ -31,7 +31,9 @@ As versões compiladas para Windows 64-bit (<strong>Instalador</strong> e <stron
 - **Janela limpa sem barra superior separada**: controles de minimizar, maximizar e fechar integrados à direita da barra de guias; fechar a última guia encerra o navegador diretamente.
 - **Aparência e customização (em Configurações)**: escolha de tema (Escuro/Claro), papel de parede na Página Inicial, relógio digital local, guias verticais ou horizontais roláveis, largura mínima das guias, ocultamento do botão fechar, clique do meio para fechar, modo de prévia ao passar o cursor (com memória por guia), silenciamento por guia e barra lateral posicionável à esquerda ou direita (sempre visível ou ao passar o mouse).
 - **Áudio contínuo e guias preservadas**: guias reproduzindo música ou vídeos (como YouTube) continuam tocando sem interrupção ao alternar de guia; abrir *Configurações*, *Downloads*, *Favoritos*, *Histórico* ou *Teste de Velocidade* a partir de um site abre em uma guia dedicada sem substituir a página aberta, mantendo histórico de **Voltar** / **Avançar** entre páginas internas e sites.
-- **Uso real de RAM e Modo Eco na barra**: mede a memória física (*Private Working Set*) usada pelo navegador em relação à RAM total do computador, reduz atualizações desnecessárias da interface, descarta caches ociosos de forma agressiva e permite hibernar abas inativas (`Ctrl+Shift+E`).
+- **Histórico completo (`obstruct://history`) e Pesquisas Salvas**: busca em tempo real no histórico agrupado por data, seleção múltipla, menu por item (*Mais deste site*, *Abrir em nova guia*, *Abrir em guia anônima*, *Remover*), aba funcional de **Guias fechadas recentemente** e atalho direto para **Excluir dados de navegação**. Tanto a barra superior quanto a pesquisa da Página Inicial exibem as últimas pesquisas com remoção individual pelo botão `X`.
+- **Downloads recentes e histórico completo (`obstruct://downloads`)**: clicar no ícone de downloads abre o popover rápido de downloads recentes (com abertura direta, estado de arquivo excluído e acesso ao histórico completo); a página completa exibe origem (`De https://...`), copiar link, abrir pasta e remover item.
+- **Uso real de RAM e Modo Eco na barra**: mede a memória física (*Private Working Set* no Windows / `/proc` no Linux) usada pelo navegador em relação à RAM total do computador, reduz atualizações desnecessárias da interface, descarta caches ociosos de forma agressiva e permite hibernar abas inativas (`Ctrl+Shift+E`).
 - **Teste de Velocidade de 10 segundos (`obstruct://speedtest`)**: disponível em *Escudos > Ações Rápidas*, executa medição contínua por 10 segundos (Ping médio, Jitter, Download e Upload) e exibe um resumo da qualidade média do sinal, sem anúncios ou scripts de rastreamento.
 - **Páginas internas**: `obstruct://newtab`, `obstruct://speedtest`, `obstruct://bookmarks`, `obstruct://downloads`, `obstruct://history` e `obstruct://settings`.
 
@@ -62,7 +64,8 @@ As versões compiladas para Windows 64-bit (<strong>Instalador</strong> e <stron
 
 ## Como Compilar a Partir do Código-Fonte
 
-Pré-requisitos no Windows: toolchain Rust (`x86_64-pc-windows-gnu` ou MSVC) e WebView2 Runtime.
+### Windows
+Pré-requisitos: toolchain Rust (`x86_64-pc-windows-gnu` ou MSVC) e WebView2 Runtime.
 
 ```powershell
 # 1. Executar testes unitários
@@ -79,6 +82,18 @@ cargo build --manifest-path installer\Cargo.toml --release
 ```
 
 > Ao distribuir o executável compilado diretamente (`obstruct.exe`), mantenha a `WebView2Loader.dll` (copiada para `target\release\` durante o build) na mesma pasta.
+
+### Linux (Ubuntu / Debian / Arch / Fedora)
+Pré-requisitos (Debian/Ubuntu):
+```bash
+sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev libssl-dev
+```
+Compilar e executar:
+```bash
+cargo test --bin obstruct
+cargo build --release --bin obstruct
+./target/release/obstruct
+```
 
 ---
 

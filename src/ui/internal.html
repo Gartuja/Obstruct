@@ -182,6 +182,117 @@
   .quality-card.danger { background: var(--danger-soft); border-color: rgba(239,68,68,0.35); }
   .quality-title { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
   .quality-desc { font-size: 12.5px; color: var(--text); opacity: 0.9; line-height: 1.45; }
+
+  /* New Tab Search Dropdown */
+  .search-wrap { position: relative; max-width: 620px; margin: 0 auto 26px; }
+  .search-wrap .search-box { margin: 0; }
+  .nt-dropdown {
+    position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 40; display: none;
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px;
+    box-shadow: 0 14px 32px rgba(0,0,0,0.45); overflow: hidden; text-align: left;
+  }
+  .nt-dropdown.show { display: block; }
+  .nt-dd-head { padding: 7px 14px; font-size: 11px; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--border); }
+  .nt-dd-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 14px; cursor: pointer; font-size: 13px; }
+  .nt-dd-row:hover, .nt-dd-row.sel { background: var(--bg-card-2); }
+  .nt-dd-row svg { width: 15px; height: 15px; color: var(--muted); flex-shrink: 0; }
+  .nt-dd-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nt-dd-del {
+    width: 24px; height: 24px; border-radius: 6px; color: var(--muted); flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .nt-dd-del:hover { background: var(--danger-soft); color: var(--danger); }
+  .nt-dd-del svg { width: 13px; height: 13px; color: inherit; }
+
+  /* Full History Page */
+  .hist-top {
+    display: grid; grid-template-columns: 220px 1fr auto; align-items: center; gap: 18px;
+    margin-bottom: 18px; padding-bottom: 12px; border-bottom: 1px solid var(--border);
+  }
+  @media (max-width: 780px) { .hist-top { grid-template-columns: 1fr; } }
+  .hist-brand { display: flex; align-items: center; gap: 10px; font-size: 20px; font-weight: 600; }
+  .hist-brand svg { width: 26px; height: 26px; }
+  .hist-search-box {
+    max-width: 560px; width: 100%; height: 38px; margin: 0 auto;
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
+    display: flex; align-items: center; gap: 9px; padding: 0 12px;
+  }
+  .hist-search-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .hist-search-box svg { width: 16px; height: 16px; color: var(--muted); flex-shrink: 0; }
+  .hist-search-box input { flex: 1; border: none; outline: none; background: transparent; font-size: 13.5px; }
+  .hist-layout { display: grid; grid-template-columns: 220px 1fr; gap: 22px; align-items: start; }
+  @media (max-width: 780px) { .hist-layout { grid-template-columns: 1fr; } }
+  .hist-side { display: flex; flex-direction: column; gap: 4px; position: sticky; top: 14px; }
+  .hist-nav-btn {
+    text-align: left; padding: 9px 12px; border-radius: 8px; font-size: 13.5px; font-weight: 500;
+    color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .hist-nav-btn:hover { background: var(--bg-card); color: var(--text); }
+  .hist-nav-btn.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+  .hist-nav-btn svg { width: 15px; height: 15px; flex-shrink: 0; }
+  .hist-bulk-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    background: var(--bg-card); border: 1px solid var(--accent); border-radius: 10px;
+    padding: 9px 14px; margin-bottom: 12px;
+  }
+  .hist-day-card {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px 16px; margin-bottom: 14px;
+  }
+  .hist-day-title { font-size: 15px; font-weight: 600; margin-bottom: 10px; }
+  .hist-row {
+    display: flex; align-items: center; gap: 12px; padding: 7px 6px; border-radius: 8px; position: relative;
+  }
+  .hist-row:hover { background: var(--bg-card-2); }
+  .hist-row input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
+  .hist-time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; width: 42px; flex-shrink: 0; }
+  .hist-fav { width: 16px; height: 16px; border-radius: 3px; object-fit: contain; flex-shrink: 0; }
+  .hist-fav-fallback { width: 16px; height: 16px; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .hist-main { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; cursor: pointer; text-align: left; }
+  .hist-title { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hist-main:hover .hist-title { color: var(--accent-text); text-decoration: underline; }
+  .hist-domain { font-size: 12px; color: var(--muted); white-space: nowrap; flex-shrink: 0; }
+  .dots-btn {
+    width: 28px; height: 28px; border-radius: 7px; color: var(--muted); flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .dots-btn:hover { background: rgba(255,255,255,0.08); color: var(--text); }
+  .row-menu {
+    position: absolute; right: 8px; top: 34px; min-width: 190px; z-index: 50;
+    background: var(--bg-card-2); border: 1px solid var(--border); border-radius: 10px;
+    box-shadow: 0 12px 28px rgba(0,0,0,0.45); padding: 4px; display: flex; flex-direction: column;
+  }
+  .row-menu button {
+    text-align: left; padding: 8px 10px; border-radius: 7px; font-size: 12.5px; color: var(--text);
+  }
+  .row-menu button:hover { background: var(--accent-soft); color: var(--accent-text); }
+  .row-menu button.danger:hover { background: var(--danger-soft); color: var(--danger); }
+
+  /* Full Downloads Page */
+  .dl-wrap { max-width: 780px; margin: 10px auto 0; }
+  .dl-day-label { font-size: 13.5px; font-weight: 500; color: var(--muted); margin: 16px 0 8px 2px; }
+  .dl-card {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px 18px; margin-bottom: 10px; display: flex; align-items: center; gap: 14px;
+  }
+  .dl-card:hover { border-color: rgba(255,255,255,0.16); }
+  .dl-card-ico { width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .dl-card-main { flex: 1; min-width: 0; }
+  .dl-link {
+    font-size: 14px; font-weight: 600; color: var(--accent-text); text-decoration: underline;
+    text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; display: block;
+  }
+  .dl-link.missing { color: var(--muted); text-decoration: line-through; cursor: default; }
+  .dl-origin { font-size: 12px; color: var(--muted); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dl-card-acts { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .dl-icon-btn {
+    width: 32px; height: 32px; border-radius: 8px; color: var(--muted);
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .dl-icon-btn:hover:not(:disabled) { background: var(--bg-card-2); color: var(--text); }
+  .dl-icon-btn:disabled { opacity: 0.35; cursor: default; }
+  .dl-icon-btn.del:hover { background: var(--danger-soft); color: var(--danger); }
+  .dl-icon-btn svg { width: 16px; height: 16px; }
 </style>
 </head>
 <body>
@@ -191,6 +302,17 @@
   const LOGO_SVG = `<!--OBSTRUCT_LOGO-->`;
   let SETTINGS_TAB = 'privacy';
   let LAST_STATE = null;
+  let NT_QUERY = '';
+  let NT_OPEN = false;
+  let NT_SEL = -1;
+  let NT_ITEMS = [];
+  let HIST_VIEW = 'all';
+  let HIST_QUERY = '';
+  let HIST_SELECTED = new Map();
+  let HIST_MENU_KEY = null;
+  let HIST_RENDERED = [];
+  let DL_QUERY = '';
+  let DL_RENDERED = [];
 
   const ICO_PRIVACY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z"/></svg>';
   const ICO_SHIELD = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 20V10"/></svg>';
@@ -199,6 +321,10 @@
   const ICO_SYS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>';
   const ICO_APPEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>';
   const ICO_WARN = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>';
+  const ICO_GLOBE = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>';
+  const ICO_SEARCH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>';
+  const ICO_EXT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/></svg>';
+  const ICO_DOTS = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg>';
 
   function send(obj) { if (window.ipc) window.ipc.postMessage(JSON.stringify(obj)); }
   function esc(str) { return String(str || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
@@ -717,8 +843,187 @@
     if (el) el.textContent = fmtClockNow();
   }, 1000);
 
+  document.addEventListener('click', (e) => {
+    if (HIST_MENU_KEY && !e.target.closest('.row-menu') && !e.target.closest('.dots-btn')) {
+      HIST_MENU_KEY = null;
+      if (LAST_STATE && LAST_STATE.page === 'obstruct://history') window.__OBSTRUCT_INTERNAL__(LAST_STATE);
+    }
+  });
+
+  function renderNtDropdown() {
+    const dd = document.getElementById('nt-search-dropdown');
+    if (!dd || !LAST_STATE) return;
+    const list = Array.isArray(LAST_STATE.search_history) ? LAST_STATE.search_history : [];
+    const q = NT_QUERY.trim().toLowerCase();
+    NT_ITEMS = (q ? list.filter(x => x.toLowerCase().includes(q)) : list).slice(0, 8);
+    if (!NT_OPEN || NT_ITEMS.length === 0) {
+      dd.classList.remove('show');
+      dd.innerHTML = '';
+      return;
+    }
+    if (NT_SEL >= NT_ITEMS.length) NT_SEL = -1;
+    dd.innerHTML = `<div class="nt-dd-head">Últimas pesquisas</div>` + NT_ITEMS.map((item, i) => `
+      <div class="nt-dd-row ${NT_SEL === i ? 'sel' : ''}" onmousedown="event.preventDefault(); pickNtSearch(${i})">
+        ${ICO_SEARCH}
+        <span class="nt-dd-text">${esc(item)}</span>
+        <button type="button" class="nt-dd-del" title="Remover pesquisa" onmousedown="event.preventDefault(); event.stopPropagation(); deleteNtSearch(${i})">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+    `).join('');
+    dd.classList.add('show');
+  }
+
+  function openNtDropdown() { NT_OPEN = true; renderNtDropdown(); }
+  function closeNtDropdown() { NT_OPEN = false; NT_SEL = -1; renderNtDropdown(); }
+  function pickNtSearch(idx) {
+    const q = NT_ITEMS[idx];
+    if (!q) return;
+    NT_QUERY = q;
+    closeNtDropdown();
+    send({ cmd: 'navigate_active', input: q });
+  }
+  function deleteNtSearch(idx) {
+    const q = NT_ITEMS[idx];
+    if (!q || !LAST_STATE) return;
+    LAST_STATE.search_history = (LAST_STATE.search_history || []).filter(x => x !== q);
+    send({ cmd: 'remove_search_query', query: q });
+    NT_OPEN = true;
+    renderNtDropdown();
+    const inp = document.getElementById('nt-q');
+    if (inp) inp.focus();
+  }
+  function onNtKey(e) {
+    if (e.key === 'ArrowDown' && NT_ITEMS.length > 0) {
+      e.preventDefault();
+      NT_OPEN = true;
+      NT_SEL = (NT_SEL + 1) % NT_ITEMS.length;
+      renderNtDropdown();
+    } else if (e.key === 'ArrowUp' && NT_ITEMS.length > 0) {
+      e.preventDefault();
+      NT_OPEN = true;
+      NT_SEL = NT_SEL <= 0 ? NT_ITEMS.length - 1 : NT_SEL - 1;
+      renderNtDropdown();
+    } else if (e.key === 'Escape') {
+      closeNtDropdown();
+      e.target.blur();
+    }
+  }
+
+  function entryDateObj(epochSecs, timestamp) {
+    if (epochSecs && epochSecs > 0) return new Date(epochSecs * 1000);
+    const m = /^(\d{2})\/(\d{2})\/(\d{4})/.exec(String(timestamp || ''));
+    if (m) return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+    return new Date();
+  }
+
+  function formatHistDayLabel(epochSecs, timestamp) {
+    const d = entryDateObj(epochSecs, timestamp);
+    const now = new Date();
+    const dayStart = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const diffDays = Math.round((dayStart(now) - dayStart(d)) / 86400000);
+    const full = d.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    if (diffDays === 0) return 'Hoje - ' + full;
+    if (diffDays === 1) return 'Ontem - ' + full;
+    return full.charAt(0).toUpperCase() + full.slice(1);
+  }
+
+  function formatDlDayLabel(epochSecs, timestamp) {
+    const d = entryDateObj(epochSecs, timestamp);
+    const now = new Date();
+    const dayStart = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const diffDays = Math.round((dayStart(now) - dayStart(d)) / 86400000);
+    if (diffDays === 0) return 'Hoje';
+    if (diffDays === 1) return 'Ontem';
+    return d.toLocaleDateString('pt-BR', { day: 'numeric', month: 'long', year: 'numeric' });
+  }
+
+  function timeHHMM(epochSecs, timestamp) {
+    const m = /(\d{2}:\d{2})$/.exec(String(timestamp || ''));
+    if (m) return m[1];
+    if (epochSecs && epochSecs > 0) {
+      return new Date(epochSecs * 1000).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    }
+    return '';
+  }
+
+  function originOf(url) {
+    try { return new URL(url).origin; } catch { return url || ''; }
+  }
+
+  function dlFileIconSvg(name) {
+    const low = String(name || '').toLowerCase();
+    if (/\.(zip|7z|rar|tar|gz|xz)$/.test(low)) {
+      return '<svg viewBox="0 0 24 24" width="26" height="26" fill="none"><path d="M3 6a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z" fill="#eab308" fill-opacity="0.24" stroke="#facc15" stroke-width="1.6"/><path d="M11 8v8M9.5 10h3M9.5 13h3" stroke="#fde047" stroke-width="1.5" stroke-linecap="round"/></svg>';
+    }
+    return '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="var(--accent-text)" stroke-width="1.7"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
+  }
+
+  function fmtBytes(b) {
+    if (!b || b <= 0) return '';
+    if (b < 1024) return b + ' B';
+    if (b < 1024 * 1024) return Math.round(b / 1024) + ' KB';
+    return (b / (1024 * 1024)).toFixed(1).replace(/\.0$/, '') + ' MB';
+  }
+
+  function histKey(h) { return `${h.epoch_secs || 0}|${h.timestamp || ''}|${h.url || ''}`; }
+
+  function toggleHistSelect(idx, checked) {
+    const h = HIST_RENDERED[idx];
+    if (!h) return;
+    const k = histKey(h);
+    if (checked) HIST_SELECTED.set(k, { url: h.url, timestamp: h.timestamp || '', epoch_secs: h.epoch_secs || 0 });
+    else HIST_SELECTED.delete(k);
+    if (LAST_STATE) window.__OBSTRUCT_INTERNAL__(LAST_STATE);
+  }
+
+  function deleteSelectedHistory() {
+    if (HIST_SELECTED.size === 0) return;
+    const items = Array.from(HIST_SELECTED.values());
+    HIST_SELECTED.clear();
+    send({ cmd: 'remove_history_entries', items });
+  }
+
+  function clearHistSelection() {
+    HIST_SELECTED.clear();
+    if (LAST_STATE) window.__OBSTRUCT_INTERNAL__(LAST_STATE);
+  }
+
+  function toggleHistMenu(idx) {
+    const h = HIST_RENDERED[idx];
+    if (!h) return;
+    const k = histKey(h) + ':' + idx;
+    HIST_MENU_KEY = (HIST_MENU_KEY === k) ? null : k;
+    if (LAST_STATE) window.__OBSTRUCT_INTERNAL__(LAST_STATE);
+  }
+
+  function histMenuAction(idx, act) {
+    const h = HIST_RENDERED[idx];
+    HIST_MENU_KEY = null;
+    if (!h) return;
+    if (act === 'more') {
+      HIST_QUERY = hostOf(h.url);
+      if (LAST_STATE) window.__OBSTRUCT_INTERNAL__(LAST_STATE);
+    } else if (act === 'new_tab') {
+      send({ cmd: 'new_tab_url', url: h.url, private: false });
+    } else if (act === 'private_tab') {
+      send({ cmd: 'new_tab_url', url: h.url, private: true });
+    } else if (act === 'delete') {
+      HIST_SELECTED.delete(histKey(h));
+      send({ cmd: 'remove_history_entries', items: [{ url: h.url, timestamp: h.timestamp || '', epoch_secs: h.epoch_secs || 0 }] });
+    }
+  }
+
   window.__OBSTRUCT_INTERNAL__ = function(state) {
+    if (state.preferred_settings_tab) {
+      SETTINGS_TAB = state.preferred_settings_tab;
+    }
     LAST_STATE = state;
+    const activeEl = document.activeElement;
+    const activeId = activeEl ? activeEl.id : null;
+    const selStart = activeEl && typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null;
+    const selEnd = activeEl && typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null;
+
     const theme = state.theme || 'dark';
     document.documentElement.setAttribute('data-theme', theme);
     const app = document.getElementById('app');
@@ -743,10 +1048,13 @@
           ${s.show_home_clock !== false ? `<div id="nt-clock" class="clock-digital">${fmtClockNow()}</div>` : ''}
           ${state.is_tor ? '<div class="mode-badge tor">Janela Tor / SOCKS5 • Tráfego isolado</div>' : (state.is_private ? '<div class="mode-badge priv">Sessão Privada • Zero rastros locais</div>' : '')}
         </div>
-        <form class="search-box" onsubmit="event.preventDefault(); const q=document.getElementById('nt-q').value.trim(); if(q) send({cmd:'navigate_active', input:q});">
-          <input id="nt-q" type="text" placeholder="Pesquisar com ${engineName} ou digitar endereço..." autofocus />
-          <button type="submit" class="search-btn">Ir</button>
-        </form>
+        <div class="search-wrap">
+          <form class="search-box" onsubmit="event.preventDefault(); const picked=(NT_SEL>=0 && NT_ITEMS[NT_SEL])?NT_ITEMS[NT_SEL]:document.getElementById('nt-q').value.trim(); if(picked){ NT_QUERY=picked; closeNtDropdown(); send({cmd:'navigate_active', input:picked}); }">
+            <input id="nt-q" type="text" autocomplete="off" value="${esc(NT_QUERY)}" placeholder="Pesquisar com ${engineName} ou digitar endereço..." oninput="NT_QUERY=this.value; NT_OPEN=true; NT_SEL=-1; renderNtDropdown();" onfocus="openNtDropdown()" onblur="setTimeout(closeNtDropdown, 120)" onkeydown="onNtKey(event)" />
+            <button type="submit" class="search-btn">Ir</button>
+          </form>
+          <div id="nt-search-dropdown" class="nt-dropdown"></div>
+        </div>
         <div class="stats-grid">
           <div class="stat-card"><div class="stat-val">${s.total_trackers_blocked}</div><div class="stat-lbl">Itens bloqueados</div></div>
           <div class="stat-card"><div class="stat-val">${s.shield_mode==='off'?'Pausado':(s.shield_mode==='aggressive'?'Agressivo':'Padrão')}</div><div class="stat-lbl">${s.https_only ? 'Escudos + HTTPS obrigatório' : 'Escudos ativos'}</div></div>
@@ -824,7 +1132,7 @@
               <div class="quality-desc">${esc(st.signal_summary || '')}</div>
             </div>
           ` : ''}
-          <div style="font-size:12px;color:var(--muted);margin-top:12px">Teste contínuo de 10 segundos via WinHTTP (Cloudflare Speed), sem anúncios e sem scripts de rastreamento.</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:12px">Teste contínuo de 10 segundos via servidor Cloudflare Speed, sem anúncios e sem scripts de rastreamento.</div>
         </div>
       `;
     } else if (page === 'obstruct://bookmarks') {
@@ -849,32 +1157,171 @@
         </div>
       `;
     } else if (page === 'obstruct://downloads') {
+      const q = DL_QUERY.trim().toLowerCase();
+      DL_RENDERED = (state.downloads || []).filter(d => !q || (d.filename || '').toLowerCase().includes(q) || (d.url || '').toLowerCase().includes(q));
+      const groups = [];
+      for (let i = 0; i < DL_RENDERED.length; i++) {
+        const d = DL_RENDERED[i];
+        const lbl = formatDlDayLabel(d.epoch_secs, d.timestamp);
+        let grp = groups[groups.length - 1];
+        if (!grp || grp.label !== lbl) {
+          grp = { label: lbl, items: [] };
+          groups.push(grp);
+        }
+        grp.items.push({ d, idx: i });
+      }
       app.innerHTML = `
-        ${navHeader(page, 'Downloads')}
-        <div class="card">
-          <h3>Arquivos Recentes</h3>
-          ${state.downloads.length === 0 ? '<p style="color:var(--muted);font-size:13px">Nenhum download nesta sessão.</p>' : state.downloads.map(d => `
-            <div class="list-item">
-              <div class="list-main"><div class="list-title">${esc(d.filename)} ${d.is_dangerous ? '<span style="color:var(--warn);font-size:11px">(Executável)</span>' : ''}</div><div class="list-sub">${esc(d.status)} • ${esc(d.path || d.url)}</div></div>
-              ${d.path ? `<button class="btn" onclick="send({cmd:'reveal_download', path:'${esc(d.path.replace(/\\/g, '\\\\'))}'})">Mostrar na pasta</button>` : ''}
-            </div>
+        <div class="hist-top">
+          <div class="hist-brand">${LOGO_SVG}<span>Downloads</span></div>
+          <div class="hist-search-box">
+            ${ICO_SEARCH}
+            <input id="dl-search" type="text" value="${esc(DL_QUERY)}" placeholder="Pesquisar downloads" oninput="DL_QUERY=this.value; window.__OBSTRUCT_INTERNAL__(LAST_STATE);" />
+            ${DL_QUERY ? `<button style="color:var(--muted);font-size:15px" title="Limpar filtro" onclick="DL_QUERY=''; window.__OBSTRUCT_INTERNAL__(LAST_STATE);">×</button>` : ''}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn" onclick="send({cmd:'open_internal', page:'obstruct://newtab'})">Página Inicial</button>
+            ${(state.downloads || []).length > 0 ? `<button class="btn danger" onclick="send({cmd:'clear_granular', history:false, cookies:false, cache:false, downloads:true})">Limpar lista</button>` : ''}
+          </div>
+        </div>
+        <div class="dl-wrap">
+          ${groups.length === 0 ? '<div class="card"><p style="color:var(--muted);font-size:13px">Nenhum download encontrado.</p></div>' : groups.map(g => `
+            <div class="dl-day-label">${esc(g.label)}</div>
+            ${g.items.map(({ d, idx }) => {
+              const missing = d.status === 'Excluído' || !d.path;
+              const sz = fmtBytes(d.bytes);
+              const metaParts = [`De ${originOf(d.url)}`];
+              if (d.status && d.status !== 'Concluído') metaParts.push(d.status);
+              else if (sz) metaParts.push(sz);
+              if (d.is_dangerous) metaParts.push('Executável');
+              return `
+                <div class="dl-card">
+                  <div class="dl-card-ico">${dlFileIconSvg(d.filename)}</div>
+                  <div class="dl-card-main">
+                    <button class="dl-link ${missing ? 'missing' : ''}" onclick="if(!${missing}) send({cmd:'open_download', path:DL_RENDERED[${idx}].path})">${esc(d.filename)}</button>
+                    <div class="dl-origin">${esc(metaParts.join(' • '))}</div>
+                  </div>
+                  <div class="dl-card-acts">
+                    <button class="dl-icon-btn" title="Copiar link de download" onclick="send({cmd:'copy_download_link', url:DL_RENDERED[${idx}].url})">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                    </button>
+                    <button class="dl-icon-btn" ${missing ? 'disabled' : ''} title="Mostrar na pasta" onclick="send({cmd:'reveal_download', path:DL_RENDERED[${idx}].path})">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+                    </button>
+                    <button class="dl-icon-btn del" title="Remover do histórico de downloads" onclick="send({cmd:'remove_download', id:DL_RENDERED[${idx}].id})">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                    </button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
           `).join('')}
         </div>
       `;
     } else if (page === 'obstruct://history') {
+      const q = HIST_QUERY.trim().toLowerCase();
+      HIST_RENDERED = (state.history || []).filter(h => !q || (h.title || '').toLowerCase().includes(q) || (h.url || '').toLowerCase().includes(q));
+      const groups = [];
+      for (let i = 0; i < HIST_RENDERED.length; i++) {
+        const h = HIST_RENDERED[i];
+        const lbl = formatHistDayLabel(h.epoch_secs, h.timestamp);
+        let grp = groups[groups.length - 1];
+        if (!grp || grp.label !== lbl) {
+          grp = { label: lbl, items: [] };
+          groups.push(grp);
+        }
+        grp.items.push({ h, idx: i });
+      }
+      const closedTabs = state.closed_tabs || [];
       app.innerHTML = `
-        ${navHeader(page, 'Histórico')}
-        <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-            <h3 style="margin:0">Páginas visitadas (${state.history.length})</h3>
-            <button class="btn danger" onclick="send({cmd:'clear_history'})">Limpar histórico</button>
+        <div class="hist-top">
+          <div class="hist-brand">${LOGO_SVG}<span>Histórico</span></div>
+          <div class="hist-search-box">
+            ${ICO_SEARCH}
+            <input id="hist-search" type="text" value="${esc(HIST_QUERY)}" placeholder="Histórico de pesquisa" oninput="HIST_QUERY=this.value; window.__OBSTRUCT_INTERNAL__(LAST_STATE);" />
+            ${HIST_QUERY ? `<button style="color:var(--muted);font-size:15px" title="Limpar filtro" onclick="HIST_QUERY=''; window.__OBSTRUCT_INTERNAL__(LAST_STATE);">×</button>` : ''}
           </div>
-          ${state.history.length === 0 ? '<p style="color:var(--muted);font-size:13px">O histórico está vazio. Abas privadas e Tor nunca são gravadas.</p>' : state.history.map(h => `
-            <div class="list-item">
-              <div class="list-main"><div class="list-title">${esc(h.title)}</div><div class="list-sub">${esc(h.timestamp)} • ${esc(h.url)}</div></div>
-              <button class="btn" onclick="send({cmd:'navigate_active', input:'${esc(h.url)}'})">Abrir</button>
-            </div>
-          `).join('')}
+          <button class="btn" onclick="send({cmd:'open_internal', page:'obstruct://newtab'})">Página Inicial</button>
+        </div>
+
+        <div class="hist-layout">
+          <div class="hist-side">
+            <button class="hist-nav-btn ${HIST_VIEW==='all'?'active':''}" onclick="HIST_VIEW='all'; HIST_MENU_KEY=null; window.__OBSTRUCT_INTERNAL__(LAST_STATE);">
+              <span>Histórico do Obstruct</span>
+            </button>
+            <button class="hist-nav-btn ${HIST_VIEW==='recent_tabs'?'active':''}" onclick="HIST_VIEW='recent_tabs'; HIST_MENU_KEY=null; window.__OBSTRUCT_INTERNAL__(LAST_STATE);">
+              <span>Guias fechadas recentemente</span>
+              ${closedTabs.length > 0 ? `<span style="font-size:11px;opacity:0.75">${closedTabs.length}</span>` : ''}
+            </button>
+            <button class="hist-nav-btn" onclick="send({cmd:'open_settings_section', section:'privacy'})">
+              <span>Excluir dados de navegação</span>
+              ${ICO_EXT}
+            </button>
+          </div>
+
+          <div>
+            ${HIST_VIEW === 'recent_tabs' ? `
+              <div class="hist-day-card">
+                <div class="hist-day-title">Guias fechadas recentemente</div>
+                ${closedTabs.length === 0 ? '<p style="color:var(--muted);font-size:13px">Nenhuma guia normal foi fechada nesta sessão ainda.</p>' : closedTabs.map((ct, idx) => `
+                  <div class="hist-row">
+                    <span class="hist-time" style="width:auto;min-width:95px">${esc(ct.timestamp)}</span>
+                    <span class="hist-fav-fallback" style="display:inline-flex">${ICO_GLOBE}</span>
+                    <button class="hist-main" onclick="send({cmd:'reopen_closed_tab', index:${idx}})">
+                      <span class="hist-title">${esc(ct.title || ct.url)}</span>
+                      <span class="hist-domain">${esc(hostOf(ct.url))}</span>
+                    </button>
+                    <button class="btn" onclick="send({cmd:'reopen_closed_tab', index:${idx}})">Reabrir</button>
+                  </div>
+                `).join('')}
+              </div>
+            ` : `
+              ${HIST_SELECTED.size > 0 ? `
+                <div class="hist-bulk-bar">
+                  <span style="font-size:13px;font-weight:500">${HIST_SELECTED.size} item(ns) selecionado(s)</span>
+                  <div style="display:flex;gap:8px">
+                    <button class="btn" onclick="clearHistSelection()">Cancelar</button>
+                    <button class="btn danger" onclick="deleteSelectedHistory()">Excluir selecionados</button>
+                  </div>
+                </div>
+              ` : ''}
+              ${groups.length === 0 ? `
+                <div class="hist-day-card"><p style="color:var(--muted);font-size:13px">${q ? 'Nenhum resultado no histórico para esta busca.' : 'O histórico está vazio. Abas privadas e Tor nunca são gravadas.'}</p></div>
+              ` : groups.map(g => `
+                <div class="hist-day-card">
+                  <div class="hist-day-title">${esc(g.label)}</div>
+                  ${g.items.map(({ h, idx }) => {
+                    const k = histKey(h);
+                    const mk = k + ':' + idx;
+                    const checked = HIST_SELECTED.has(k);
+                    const domain = hostOf(h.url);
+                    const favHtml = state.is_tor
+                      ? `<span class="hist-fav-fallback" style="display:inline-flex">${ICO_GLOBE}</span>`
+                      : `<img class="hist-fav" src="https://www.google.com/s2/favicons?sz=32&domain=${encodeURIComponent(domain)}" onerror="this.style.display='none'; this.nextElementSibling.style.display='inline-flex';" alt="" /><span class="hist-fav-fallback" style="display:none">${ICO_GLOBE}</span>`;
+                    return `
+                      <div class="hist-row">
+                        <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleHistSelect(${idx}, this.checked)" />
+                        <span class="hist-time">${esc(timeHHMM(h.epoch_secs, h.timestamp))}</span>
+                        ${favHtml}
+                        <button class="hist-main" onclick="send({cmd:'navigate_active', input:HIST_RENDERED[${idx}].url})">
+                          <span class="hist-title">${esc(h.title || h.url)}</span>
+                          <span class="hist-domain">${esc(domain)}</span>
+                        </button>
+                        <button class="dots-btn" title="Opções" onclick="event.stopPropagation(); toggleHistMenu(${idx})">${ICO_DOTS}</button>
+                        ${HIST_MENU_KEY === mk ? `
+                          <div class="row-menu" onclick="event.stopPropagation()">
+                            <button onclick="histMenuAction(${idx}, 'more')">Mais deste site</button>
+                            <button onclick="histMenuAction(${idx}, 'new_tab')">Abrir em nova guia</button>
+                            <button onclick="histMenuAction(${idx}, 'private_tab')">Abrir em guia anônima</button>
+                            <button class="danger" onclick="histMenuAction(${idx}, 'delete')">Remover do histórico</button>
+                          </div>
+                        ` : ''}
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              `).join('')}
+            `}
+          </div>
         </div>
       `;
     } else if (page === 'obstruct://blocked' && state.blocked_page) {
@@ -897,6 +1344,18 @@
           </div>
         </div>
       `;
+    }
+
+    if (page === 'obstruct://newtab') renderNtDropdown();
+    if (activeId && ['nt-q', 'hist-search', 'dl-search'].includes(activeId)) {
+      const restored = document.getElementById(activeId);
+      if (restored) {
+        restored.focus();
+        if (selStart !== null && selEnd !== null && typeof restored.setSelectionRange === 'function') {
+          try { restored.setSelectionRange(selStart, selEnd); } catch (_) {}
+        }
+        if (activeId === 'nt-q') renderNtDropdown();
+      }
     }
   };
 </script>
