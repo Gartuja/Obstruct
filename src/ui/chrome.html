@@ -405,6 +405,7 @@
   let OMNI_SEL = -1;
   let LAST_OMNI_SIG = '';
   let OMNI_ITEMS = [];
+  let OMNI_OPEN_TS = 0;
 
   function syncOmniOverlay() {
     if (!OMNI_FOCUSED || !Array.isArray(SEARCH_HISTORY) || SEARCH_HISTORY.length === 0) {
@@ -451,7 +452,13 @@
   function renderOmniDropdown() { syncOmniOverlay(); }
 
   document.addEventListener('pointerdown', (e) => {
-    if (HAS_POPOVER && !e.target.closest('#btn-downloads, #btn-extensions, #omnibox')) {
+    if (e.target.closest('.omnibox-wrap') && !e.target.closest('button')) {
+      if (e.target !== omnibox) omnibox.focus();
+      forceOpenOmniDrop();
+      return;
+    }
+    if (HAS_POPOVER && !e.target.closest('#btn-downloads, #btn-extensions, .omnibox-wrap')) {
+      closeOmniDrop();
       send({ cmd: 'close_popovers' });
     }
   });
@@ -476,11 +483,32 @@
       omnibox.blur();
     }
   });
-  omnibox.addEventListener('focus', () => {
+  function forceOpenOmniDrop() {
     OMNI_FOCUSED = true;
     OMNI_USER_TYPED = false;
     OMNI_SEL = -1;
-    setTimeout(() => omnibox.select(), 0);
+    LAST_OMNI_SIG = '';
+    OMNI_OPEN_TS = Date.now();
+    renderOmniDropdown();
+  }
+
+  omnibox.addEventListener('pointerdown', () => {
+    forceOpenOmniDrop();
+  });
+  omnibox.addEventListener('focus', () => {
+    const fresh = !OMNI_FOCUSED || !HAS_POPOVER;
+    OMNI_FOCUSED = true;
+    if (Date.now() - OMNI_OPEN_TS > 120) {
+      OMNI_USER_TYPED = false;
+      OMNI_SEL = -1;
+      LAST_OMNI_SIG = '';
+      OMNI_OPEN_TS = Date.now();
+    }
+    if (fresh) {
+      setTimeout(() => {
+        if (document.activeElement === omnibox && !OMNI_USER_TYPED) omnibox.select();
+      }, 0);
+    }
     renderOmniDropdown();
   });
   omnibox.addEventListener('input', () => {
@@ -491,6 +519,7 @@
   });
   omnibox.addEventListener('blur', () => {
     setTimeout(() => {
+      if (Date.now() - OMNI_OPEN_TS < 450) return;
       if (document.activeElement !== omnibox) closeOmniDrop();
     }, 140);
   });
@@ -743,7 +772,12 @@
   window.__OBSTRUCT_CHROME__ = function(state) {
     const s = state.settings;
     SEARCH_HISTORY = Array.isArray(state.search_history) ? state.search_history : [];
+    const hadPopover = HAS_POPOVER;
     HAS_POPOVER = !!state.has_open_popover;
+    if (hadPopover && !HAS_POPOVER) {
+      LAST_OMNI_SIG = '';
+      if (document.activeElement !== omnibox) OMNI_FOCUSED = false;
+    }
     document.documentElement.setAttribute('data-theme', state.theme || 'dark');
 
     const asleep = state.hibernated_tabs || 0;

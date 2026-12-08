@@ -162,7 +162,7 @@
                 </div>
                 <div class="pop-acts">
                   ${canReveal ? `<button class="act-btn" title="Mostrar na pasta" onclick="event.stopPropagation(); send({cmd:'reveal_download', path:STATE.downloads[${i}].path})"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg></button>` : ''}
-                  <button class="act-btn del" title="Remover" onclick="event.stopPropagation(); send({cmd:'remove_download', id:STATE.downloads[${i}].id})"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+                  <button class="act-btn del" title="Remover" onclick="event.stopPropagation(); send({cmd:'remove_download', id:STATE.downloads[${i}].id, path:STATE.downloads[${i}].path || '', url:STATE.downloads[${i}].url || ''})"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
                 </div>
               </div>`;
           }).join('');

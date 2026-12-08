@@ -304,7 +304,12 @@ enum UiCommand {
         url: String,
     },
     RemoveDownload {
+        #[serde(default)]
         id: u64,
+        #[serde(default)]
+        path: String,
+        #[serde(default)]
+        url: String,
     },
     AllowHttpOverride {
         url: String,
@@ -2846,12 +2851,16 @@ impl BrowserApp {
                         self.push_ui_state();
                     }
                 } else {
+                    let spawned_new = self.popover_webview.is_none();
                     self.drawer_open = false;
                     self.popover_kind = PopoverKind::Omnibox;
                     self.omni_popup_items = items;
                     self.omni_popup_sel = sel;
                     self.omni_popup_rect = (left, width);
                     self.sync_floating_overlays();
+                    if spawned_new {
+                        webview_ext::focus_webview(&self.chrome_webview);
+                    }
                     self.push_ui_state();
                 }
             }
@@ -3454,9 +3463,14 @@ impl BrowserApp {
                     self.push_ui_state();
                 }
             }
-            UiCommand::RemoveDownload { id } => {
-                self.downloads.retain(|d| d.id != id);
-                self.store.downloads.retain(|d| d.id != id);
+            UiCommand::RemoveDownload { id, path, url } => {
+                let matches_entry = |d: &DownloadEntry| {
+                    (id != 0 && (d.id == id || (d.id & 0x000F_FFFF_FFFF_FFFF) == id))
+                        || (!path.is_empty() && d.path == path && (url.is_empty() || d.url == url))
+                        || (path.is_empty() && !url.is_empty() && d.url == url)
+                };
+                self.downloads.retain(|d| !matches_entry(d));
+                self.store.downloads.retain(|d| !matches_entry(d));
                 self.store.save();
                 self.push_ui_state();
             }
@@ -4202,6 +4216,9 @@ impl BrowserApp {
                 self.popover_ready = true;
                 self.last_popover_hash = 0;
                 self.push_popover_state();
+                if self.popover_kind == PopoverKind::Omnibox {
+                    webview_ext::focus_webview(&self.chrome_webview);
+                }
             }
             BrowserEvent::ContentFocused => {
                 if self.popover_kind != PopoverKind::None || self.drawer_open {
@@ -4501,7 +4518,7 @@ fn hash_u64(s: &str) -> u64 {
         h ^= *b as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
-    h
+    h & 0x000F_FFFF_FFFF_FFFF
 }
 
 fn main() -> wry::Result<()> {

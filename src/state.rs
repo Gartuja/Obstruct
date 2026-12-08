@@ -504,6 +504,7 @@ impl PersistentStore {
 
 pub fn sync_downloads_disk_state(list: &mut [DownloadEntry]) {
     for d in list.iter_mut() {
+        d.id &= 0x000F_FFFF_FFFF_FFFF;
         if d.status == "Concluído" && !d.path.is_empty() && !std::path::Path::new(&d.path).exists() {
             d.status = "Excluído".to_string();
         }
@@ -829,5 +830,6 @@ mod tests {
         }];
         sync_downloads_disk_state(&mut list);
         assert_eq!(list[0].status, "Excluído");
+        assert!(list[0].id <= 0x000F_FFFF_FFFF_FFFF);
     }
 }

@@ -763,6 +763,14 @@ mod platform {
         }
     }
 
+    pub fn focus_webview(webview: &wry::WebView) {
+        unsafe {
+            let _ = webview
+                .controller()
+                .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+    }
+
     pub fn attach_content_focus_listener(
         webview: &wry::WebView,
         proxy: EventLoopProxy<BrowserEvent>,
@@ -1831,6 +1839,11 @@ mod platform {
         if let Some(win) = webview.webview().window() {
             win.raise();
         }
+    }
+
+    pub fn focus_webview(webview: &wry::WebView) {
+        use gtk::prelude::WidgetExt;
+        webview.webview().grab_focus();
     }
 
     pub fn attach_content_focus_listener(
