@@ -974,7 +974,7 @@ mod platform {
     pub fn prepare_linux_memory_limits() {}
 
     #[cfg_attr(target_os = "windows", allow(dead_code))]
-    pub fn optimize_linux_web_context(_ctx: &wry::WebContext, _conservative: bool) {}
+    pub fn optimize_linux_web_context(_webview: &wry::WebView, _conservative: bool) {}
 
     pub fn open_downloaded_file(path: &str) {
         if std::path::Path::new(path).exists() {
@@ -1611,7 +1611,7 @@ mod platform {
         UserScriptInjectionTime, UserStyleLevel, UserStyleSheet, WebContextExt as WkWebContextExt,
         WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
     };
-    use wry::{WebContextExt as WryWebContextExt, WebViewExtUnix};
+    use wry::WebViewExtUnix;
 
     thread_local! {
         static LINUX_TAB_SCRIPTS: RefCell<HashMap<u64, UserScript>> = RefCell::new(HashMap::new());
@@ -1628,12 +1628,14 @@ mod platform {
         WebsiteDataManager::set_memory_pressure_settings(&mut mps);
     }
 
-    pub fn optimize_linux_web_context(ctx: &wry::WebContext, conservative: bool) {
-        ctx.context().set_cache_model(if conservative {
-            CacheModel::DocumentViewer
-        } else {
-            CacheModel::DocumentBrowser
-        });
+    pub fn optimize_linux_web_context(webview: &wry::WebView, conservative: bool) {
+        if let Some(ctx) = WebViewExt::context(&webview.webview()) {
+            ctx.set_cache_model(if conservative {
+                CacheModel::DocumentViewer
+            } else {
+                CacheModel::DocumentBrowser
+            });
+        }
     }
 
     pub fn bring_webview_to_front(webview: &wry::WebView) {

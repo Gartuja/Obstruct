@@ -1821,6 +1821,10 @@ impl BrowserApp {
                     self.shield_policy.clone(),
                     self.proxy.clone(),
                 );
+                webview_ext::optimize_linux_web_context(
+                    &wv,
+                    self.store.settings.max_awake_tabs <= 2,
+                );
                 webview_ext::attach_content_focus_listener(&wv, self.proxy.clone());
                 if !is_tor {
                     let desired = self.effective_extensions_for_sync();
@@ -4176,6 +4180,7 @@ fn main() -> wry::Result<()> {
         TaoTheme::Light
     };
 
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut wb = WindowBuilder::new()
         .with_title("Obstruct")
         .with_decorations(false)
@@ -4211,19 +4216,11 @@ fn main() -> wry::Result<()> {
     let chrome_phys_h = (BASE_CHROME_HEIGHT as f64 * window.scale_factor()).round() as u32;
 
     #[cfg(target_os = "linux")]
-    let mut shell_ctx = {
-        let ctx = WebContext::new(Some(PersistentStore::data_dir().join("ShellWebKit")));
-        webview_ext::optimize_linux_web_context(&ctx, true);
-        ctx
-    };
+    let mut shell_ctx = WebContext::new(Some(PersistentStore::data_dir().join("ShellWebKit")));
     #[cfg(target_os = "windows")]
     let mut shell_ctx = WebContext::new(Some(webview_dir));
     #[cfg(target_os = "linux")]
-    let web_ctx = {
-        let ctx = WebContext::new(Some(webview_dir));
-        webview_ext::optimize_linux_web_context(&ctx, store.settings.max_awake_tabs <= 2);
-        ctx
-    };
+    let web_ctx = WebContext::new(Some(webview_dir));
 
     let initial_wallpaper = PersistentStore::resolve_wallpaper_path(&store.settings);
     let wallpaper_path_shared = Arc::new(RwLock::new(initial_wallpaper));
@@ -4314,6 +4311,7 @@ fn main() -> wry::Result<()> {
     };
 
     webview_ext::configure_shell_webview(&chrome_webview, proxy.clone());
+    webview_ext::optimize_linux_web_context(&chrome_webview, true);
     #[cfg(target_os = "windows")]
     let shared_env = chrome_webview.environment();
 
