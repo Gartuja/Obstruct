@@ -222,17 +222,17 @@
   .btn-chip.danger { background: var(--danger-soft); color: var(--danger); border-color: rgba(239,68,68,0.3); }
 
   .shield-drawer {
-    height: 184px; background: var(--bg-drawer); border-bottom: 1px solid var(--border);
-    display: none; grid-template-columns: 1.35fr 1fr 0.85fr; gap: 12px; padding: 12px 14px;
+    height: 198px; background: var(--bg-drawer); border-bottom: 1px solid var(--border);
+    display: none; grid-template-columns: 1.35fr 1fr 0.85fr; gap: 12px; padding: 10px 14px;
   }
   .shield-drawer.show { display: grid; }
   .drawer-card {
     background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
-    padding: 10px 12px; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden;
+    padding: 9px 12px; display: flex; flex-direction: column; justify-content: space-between; overflow: hidden;
   }
-  .drawer-title { font-size: 12.5px; font-weight: 600; margin-bottom: 4px; display: flex; align-items: center; justify-content: space-between; }
-  .drawer-sub { font-size: 11.5px; color: var(--text-muted); line-height: 1.35; }
-  .toggle-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+  .drawer-title { font-size: 12.5px; font-weight: 600; margin-bottom: 3px; display: flex; align-items: center; justify-content: space-between; }
+  .drawer-sub { font-size: 11.5px; color: var(--text-muted); line-height: 1.3; }
+  .toggle-list { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; overflow-y: auto; }
   .toggle-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; cursor: pointer; }
   .switch { width: 32px; height: 18px; border-radius: 999px; background: rgba(128,128,128,0.35); position: relative; transition: background 0.15s; flex-shrink: 0; }
   .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform 0.15s; }
@@ -368,6 +368,10 @@
         <div class="toggle-row" onclick="send({cmd:'toggle_setting', key:'https_only'})">
           <span>Exigir conexão segura (HTTPS)</span>
           <div id="sw-https" class="switch on"></div>
+        </div>
+        <div class="toggle-row" onclick="send({cmd:'toggle_setting', key:'hide_ip_via_tor'})">
+          <span>Ocultar meu IP (Tor em todas abas)</span>
+          <div id="sw-tor-all" class="switch"></div>
         </div>
       </div>
     </div>
@@ -771,13 +775,15 @@
       const pill = document.getElementById('shield-pill');
       const label = document.getElementById('shield-label');
       const cnt = document.getElementById('shield-count');
-      pill.className = 'shield-pill ' + (activeTab.is_tor ? 'tor' : activeTab.security_level);
+      const torActive = !!(activeTab.is_tor || state.settings.hide_ip_via_tor) && activeTab.security_level !== 'danger' && activeTab.security_level !== 'warning';
+      pill.className = 'shield-pill ' + (torActive ? 'tor' : activeTab.security_level);
 
-      if (activeTab.is_tor) label.textContent = 'Tor';
+      if (activeTab.security_level === 'danger') label.textContent = 'Bloqueado';
+      else if (activeTab.security_level === 'warning') label.textContent = 'Atenção';
+      else if (state.settings.hide_ip_via_tor) label.textContent = 'IP Oculto (Tor)';
+      else if (activeTab.is_tor) label.textContent = 'Tor';
       else if (activeTab.is_private) label.textContent = 'Privada';
       else if (activeTab.security_level === 'internal') label.textContent = 'Obstruct';
-      else if (activeTab.security_level === 'warning') label.textContent = 'Atenção';
-      else if (activeTab.security_level === 'danger') label.textContent = 'Bloqueado';
       else label.textContent = 'Seguro';
 
       if (state.settings.show_blocked_count_badge && activeTab.blocked_count > 0) {
@@ -817,6 +823,7 @@
         document.getElementById('sw-scripts').classList.toggle('on', !!activeTab.site_block_scripts);
         document.getElementById('sw-forget').classList.toggle('on', !!activeTab.site_forget_on_close);
         document.getElementById('sw-https').classList.toggle('on', !!state.settings.https_only);
+        document.getElementById('sw-tor-all').classList.toggle('on', !!state.settings.hide_ip_via_tor);
         document.getElementById('drawer-blocked-num').textContent = activeTab.blocked_count;
 
         const domainsEl = document.getElementById('drawer-domains');

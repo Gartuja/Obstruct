@@ -75,6 +75,12 @@ pub struct Settings {
     pub speech_recognition_local: bool,
     pub google_push_services: bool,
     pub webrtc_policy: WebRtcPolicy,
+    #[serde(default = "default_true")]
+    pub block_webrtc_js: bool,
+    #[serde(default = "default_true")]
+    pub strict_referrer: bool,
+    #[serde(default)]
+    pub hide_ip_via_tor: bool,
     pub history_retention: HistoryRetention,
     pub clear_on_exit: bool,
 
@@ -164,7 +170,10 @@ impl Default for Settings {
             block_invasive_permissions: true,
             speech_recognition_local: false,
             google_push_services: false,
-            webrtc_policy: WebRtcPolicy::DefaultPublicInterfaceOnly,
+            webrtc_policy: WebRtcPolicy::DisableNonProxiedUdp,
+            block_webrtc_js: true,
+            strict_referrer: true,
+            hide_ip_via_tor: false,
             history_retention: HistoryRetention::ThreeMonths,
             clear_on_exit: false,
 

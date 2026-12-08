@@ -587,6 +587,18 @@
             </select>
           </div>
           <div class="setting-row">
+            <div><div class="setting-name">Bloquear API WebRTC no JavaScript</div><div class="setting-desc">Desativa RTCPeerConnection/ICE em tempo real para evitar descoberta de IP local e público.</div></div>
+            ${sw('block_webrtc_js', s.block_webrtc_js)}
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-name">Ocultar Referer cross-site e &lt;a ping&gt;</div><div class="setting-desc">Remove cabeçalhos Referer entre domínios, X-Forwarded-For, Client Hints e auditoria de cliques.</div></div>
+            ${sw('strict_referrer', s.strict_referrer)}
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-name">Ocultar meu IP em todas as abas (Tor global)</div><div class="setting-desc">Força todo tráfego pelo Tor SOCKS5 com bloqueio fail-closed (sem Tor/VPN, o servidor web sempre vê o IP da conexão TCP).</div></div>
+            ${sw('hide_ip_via_tor', s.hide_ip_via_tor)}
+          </div>
+          <div class="setting-row">
             <div><div class="setting-name">Redirecionar automaticamente páginas de AMP</div><div class="setting-desc">Prefere a URL direta do site em vez de versões AMP de rastreamento.</div></div>
             ${sw('de_amp', s.de_amp)}
           </div>
@@ -718,6 +730,10 @@
       return `
         <div class="card">
           <h3>Janelas Tor / Proxy SOCKS5</h3>
+          <div class="setting-row">
+            <div><div class="setting-name">Ocultar meu IP em todas as abas (Tor global)</div><div class="setting-desc">Roteia todo o navegador pelo Tor SOCKS5 com bloqueio fail-closed para nunca vazar o IP real caso o Tor desconecte.</div></div>
+            ${sw('hide_ip_via_tor', s.hide_ip_via_tor)}
+          </div>
           <div class="setting-row">
             <div><div class="setting-name">Habilitar roteamento Tor / SOCKS5</div><div class="setting-desc">Roteia abas Tor pelo proxy SOCKS5 local configurado com prevenção de vazamento DNS.</div></div>
             ${sw('tor_enabled', s.tor_enabled)}
@@ -1112,7 +1128,7 @@
           <div class="hero-logo">${LOGO_SVG}</div>
           <h1>Obstruct</h1>
           ${s.show_home_clock !== false ? `<div id="nt-clock" class="clock-digital">${fmtClockNow()}</div>` : ''}
-          ${state.is_tor ? '<div class="mode-badge tor">Janela Tor / SOCKS5 • Tráfego isolado</div>' : (state.is_private ? '<div class="mode-badge priv">Sessão Privada • Zero rastros locais</div>' : '')}
+          ${state.settings && state.settings.hide_ip_via_tor ? '<div class="mode-badge tor">IP Protegido via Tor • Fail-Closed</div>' : (state.is_tor ? '<div class="mode-badge tor">Janela Tor / SOCKS5 • Tráfego isolado</div>' : (state.is_private ? '<div class="mode-badge priv">Sessão Privada • Zero rastros locais</div>' : ''))}
         </div>
         <div class="search-wrap">
           <form class="search-box" onsubmit="event.preventDefault(); const picked=(NT_SEL>=0 && NT_ITEMS[NT_SEL])?NT_ITEMS[NT_SEL]:document.getElementById('nt-q').value.trim(); if(picked){ NT_QUERY=picked; closeNtDropdown(); send({cmd:'navigate_active', input:picked}); }">

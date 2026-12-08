@@ -25,6 +25,8 @@ pub struct ShieldPolicy {
     pub autofill_enabled: bool,
     pub autofill_in_private: bool,
     pub block_external_uri: bool,
+    pub block_webrtc_js: bool,
+    pub strict_referrer: bool,
     pub paused_hosts: HashSet<String>,
     pub site_script_blocks: HashSet<String>,
     pub script_ids: Arc<Mutex<HashMap<u64, String>>>,
@@ -53,6 +55,8 @@ impl Default for ShieldPolicy {
             autofill_enabled: false,
             autofill_in_private: false,
             block_external_uri: true,
+            block_webrtc_js: true,
+            strict_referrer: true,
             paused_hosts: HashSet::new(),
             site_script_blocks: HashSet::new(),
             script_ids: Arc::new(Mutex::new(HashMap::new())),
@@ -210,6 +214,7 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
     let lang_fp = policy.block_lang_fingerprint;
     let send_dnt = policy.send_dnt;
     let block_all_cookies = policy.cookie_policy == CookiePolicy::BlockAll;
+    let block_webrtc = policy.block_webrtc_js;
     let cosmetic = policy.shield_mode != ShieldMode::Off;
     let focus_ring = policy.focus_highlight;
     let caret = policy.caret_browsing;
@@ -243,6 +248,7 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
       langFp: {lang_fp},
       sendDnt: {send_dnt},
       blockAllCookies: {block_all_cookies},
+      blockWebrtc: {block_webrtc},
       cosmetic: {cosmetic},
       focusRing: {focus_ring},
       caret: {caret},
@@ -347,6 +353,21 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
       }} catch (_) {{}}
     }}
 
+    if (FLAGS.blockWebrtc) {{
+      try {{
+        const blockedRtc = function() {{
+          throw new DOMException('WebRTC disabled by Obstruct Privacy Shield', 'NotAllowedError');
+        }};
+        for (const k of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection', 'RTCIceGatherer']) {{
+          if (k in window) {{
+            try {{
+              Object.defineProperty(window, k, {{ value: blockedRtc, configurable: true, writable: false }});
+            }} catch (_) {{}}
+          }}
+        }}
+      }} catch (_) {{}}
+    }}
+
     if (FLAGS.antiFp) {{
       try {{
         const origConc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency');
@@ -388,6 +409,25 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
             return origGetParam.apply(this, arguments);
           }};
         }}
+        if ('connection' in navigator && navigator.connection) {{
+          try {{
+            Object.defineProperty(Navigator.prototype, 'connection', {{ get: () => undefined, configurable: true }});
+          }} catch (_) {{}}
+        }}
+        if (window.AudioBuffer && AudioBuffer.prototype.getChannelData) {{
+          const touchedAudio = new WeakSet();
+          const origChan = AudioBuffer.prototype.getChannelData;
+          AudioBuffer.prototype.getChannelData = function() {{
+            const data = origChan.apply(this, arguments);
+            try {{
+              if (data && data.length > 8 && !touchedAudio.has(this)) {{
+                touchedAudio.add(this);
+                data[0] = data[0] + (FLAGS.seed * 1e-7);
+              }}
+            }} catch (_) {{}}
+            return data;
+          }};
+        }}
       }} catch (_) {{}}
     }}
 
@@ -398,11 +438,12 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
         const st = document.createElement('style');
         st.id = 'obstruct-cosmetic';
         st.textContent = [
-          'ins.adsbygoogle, .adsbygoogle, [id^="google_ads_iframe"], .taboola-widget, .outbrain-widget, .OUTBRAIN, [data-ad-slot]',
-          'ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-banner-promo-renderer, ytd-statement-banner-renderer',
-          '#masthead-ad, ytd-companion-slot-renderer, ytd-action-companion-ad-renderer, ytd-promoted-sparkles-web-renderer',
-          'ytd-promoted-sparkles-text-search-renderer, ytd-display-ad-renderer, ytd-video-masthead-ad-v3-renderer',
-          'ytd-search-pyv-renderer, ytd-rich-item-renderer:has(ytd-ad-slot-renderer), #player-ads',
+          'ins.adsbygoogle, .adsbygoogle, [id^="google_ads_iframe"], [id^="div-gpt-ad"], .taboola-widget, .outbrain-widget, .OUTBRAIN, [data-ad-slot], [data-ad-unit]',
+          'amp-ad, amp-embed, .ad-banner, .ad-container, .ad-wrapper, .advertisement, .sponsored-post, [aria-label="Advertisement"], [aria-label="Anúncio"]',
+          'ytd-ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-banner-promo-renderer, ytd-statement-banner-renderer, ytd-promoted-video-renderer',
+          '#masthead-ad, ytd-companion-slot-renderer, ytd-action-companion-ad-renderer, ytd-promoted-sparkles-web-renderer, ytd-merch-shelf-renderer',
+          'ytd-promoted-sparkles-text-search-renderer, ytd-display-ad-renderer, ytd-video-masthead-ad-v3-renderer, .ytd-mealbar-promo-renderer',
+          'ytd-search-pyv-renderer, ytd-rich-item-renderer:has(ytd-ad-slot-renderer), #player-ads, .ytp-paid-content-overlay',
           '.video-ads.ytp-ad-module, .ytp-ad-module, .ytp-ad-overlay-container, .ytp-ad-text-overlay, .ytp-ad-action-interstitial',
           'tp-yt-paper-dialog:has(ytd-enforcement-message-view-model)'
         ].join(', ') + ' {{ display: none !important; }}';
@@ -471,6 +512,11 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
     }}
 
     if (FLAGS.cosmetic && !isPausedHost) {{
+      try {{
+        if (window.HTMLAnchorElement && 'ping' in HTMLAnchorElement.prototype) {{
+          Object.defineProperty(HTMLAnchorElement.prototype, 'ping', {{ get: () => '', set: () => {{}}, configurable: true }});
+        }}
+      }} catch (_) {{}}
       const matchBlockedJsUrl = (raw) => {{
         try {{
           const s = String(raw || '');
@@ -481,9 +527,15 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
             'doubleclick.net', 'googlesyndication.com', 'googleadservices.com',
             'imasdk.googleapis.com', '2mdn.net', 'adservice.google.com',
             'google-analytics.com', 'googletagmanager.com', 'hotjar.com',
-            'taboola.com', 'outbrain.com', 'criteo.com'
+            'taboola.com', 'outbrain.com', 'criteo.com', 'clarity.ms',
+            'bat.bing.com', 'mc.yandex.ru', 'sentry.io', 'datadoghq.com',
+            'adsterra.com', 'hilltopads.com', 'monetag.com', 'ads.yahoo.com'
           ];
           if (blockHosts.some(b => h === b || h.endsWith('.' + b))) return h;
+          if (p.includes('/gtag/js') || p.includes('/fbevents.js') || p.ends_with('/analytics.js')
+              || p.includes('/telemetry') || p.includes('/pagead/') || p.ends_with('/prebid.js')) {{
+            return h;
+          }}
           if ((h === 'youtube.com' || h.endsWith('.youtube.com') || h.endsWith('.youtube-nocookie.com'))
               && (p.includes('/pagead/') || p.startsWith('/ptracking') || p.startsWith('/api/stats/ads')
                   || p.startsWith('/api/stats/atr') || p.startsWith('/get_midroll_info')
@@ -1077,7 +1129,7 @@ pub fn create_tor_environment(
     socks_addr: &str,
 ) -> Option<ICoreWebView2Environment> {
     let args = format!(
-        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,SpareRendererForSitePerProcess,BackForwardCache,HttpsUpgrades,AsyncDns,DnsOverHttps,UseDnsHttpsSvcb,EncryptedClientHello --disable-background-networking --disable-sync --no-pings --webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=socks5://{socks_addr} --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost\""
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeShopping,msEdgeFollowableWebsites,msEdgeCollections,msEdgeSidePane,msEdgeWorkspaces,msEdgeWallet,InterestCohort,Floc,PrivacySandboxAdsAPIs,BrowsingTopics,Fledge,AttributionReportingCrossAppWeb,ProtectedAudiences,Reporting,NetworkErrorLogging,FirstPartySets,RelatedWebsiteSets,OptimizationHints,OptimizationHintsFetching,NavigationPredictor,LoadingPredictor,MetricsReporting,HeavyAdIntervention,AutofillServerCommunication,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,HttpsUpgrades,AsyncDns,DnsOverHttps,UseDnsHttpsSvcb,EncryptedClientHello --disable-background-networking --disable-component-update --disable-domain-reliability --disable-client-side-phishing-detection --disable-breakpad --disable-sync --no-pings --disk-cache-size=8388608 --media-cache-size=4194304 --aggressive-cache-discard --num-raster-threads=1 --renderer-process-limit=2 --js-flags=--optimize-for-size --process-per-site --webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=socks5://{socks_addr} --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost\""
     );
     let _ = std::fs::create_dir_all(tor_dir);
     let data_dir = HSTRING::from(tor_dir.as_os_str());
@@ -1268,6 +1320,25 @@ pub fn configure_tab_webview(
                         .as_deref()
                         .map(|h| snap.paused_hosts.contains(h))
                         .unwrap_or(false);
+
+                    // Drop <a ping> hyperlink auditing beacons
+                    if snap.shield_mode != ShieldMode::Off && !site_paused {
+                        let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+                        if args.ResourceContext(&mut ctx).is_ok()
+                            && ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING
+                        {
+                            if let Ok(resp) = env_res.CreateWebResourceResponse(
+                                None,
+                                204,
+                                w!("Blocked Ping by Obstruct"),
+                                w!("Content-Type: text/plain"),
+                            ) {
+                                let _ = args.SetResponse(&resp);
+                            }
+                            return Ok(());
+                        }
+                    }
+
                     let site_block_scripts = snap.block_scripts
                         || top_host
                             .as_deref()
@@ -1339,7 +1410,7 @@ pub fn configure_tab_webview(
                         return Ok(());
                     }
 
-                    // Apply DNT, Accept-Language, and Cookie stripping headers
+                    // Apply DNT, Accept-Language, Header Sanitization, Referrer & Cookie stripping
                     if let Ok(headers) = req.Headers() {
                         if snap.send_dnt {
                             let _ = headers.SetHeader(w!("DNT"), w!("1"));
@@ -1348,12 +1419,35 @@ pub fn configure_tab_webview(
                         let accept_lang = HSTRING::from(format_accept_language(&snap));
                         let _ = headers.SetHeader(w!("Accept-Language"), &accept_lang);
 
+                        for hdr in [
+                            w!("X-Forwarded-For"),
+                            w!("Forwarded"),
+                            w!("X-Real-IP"),
+                            w!("Client-IP"),
+                            w!("X-Client-IP"),
+                            w!("True-Client-IP"),
+                            w!("Via"),
+                            w!("X-Client-Data"),
+                            w!("Save-Data"),
+                            w!("Sec-CH-UA-Full-Version"),
+                            w!("Sec-CH-UA-Full-Version-List"),
+                            w!("Sec-CH-UA-Platform-Version"),
+                            w!("Sec-CH-UA-Model"),
+                            w!("Sec-CH-UA-Arch"),
+                            w!("Sec-CH-UA-Bitness"),
+                        ] {
+                            let _ = headers.RemoveHeader(hdr);
+                        }
+
                         if !site_paused {
                             let req_host = security::extract_host(&req_uri);
                             let is_third = match (req_host.as_deref(), top_host.as_deref()) {
                                 (Some(rh), Some(th)) => !security::is_same_site(rh, th),
                                 _ => false,
                             };
+                            if snap.strict_referrer && is_third {
+                                let _ = headers.RemoveHeader(w!("Referer"));
+                            }
                             if snap.cookie_policy == CookiePolicy::BlockAll
                                 || (snap.cookie_policy == CookiePolicy::BlockThirdParty
                                     && is_third)
@@ -1902,6 +1996,8 @@ mod platform {
         let wk = webview.webview();
         if let Some(settings) = WebViewExt::settings(&wk) {
             settings.set_enable_back_forward_navigation_gestures(policy.swipe_navigation);
+            settings.set_enable_hyperlink_auditing(false);
+            settings.set_enable_webrtc(!policy.block_webrtc_js);
             let block_js = policy.block_scripts
                 || wk
                     .uri()
@@ -2088,3 +2184,25 @@ mod platform {
 }
 
 pub use platform::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protection_script_blocks_webrtc_and_anchor_ping_by_default() {
+        let mut policy = ShieldPolicy::default();
+        assert!(policy.block_webrtc_js);
+        assert!(policy.strict_referrer);
+
+        let js = build_protection_init_script(&policy, false);
+        assert!(js.contains("blockWebrtc: true"));
+        assert!(js.contains("RTCPeerConnection"));
+        assert!(js.contains("HTMLAnchorElement"));
+
+        policy.block_webrtc_js = false;
+        let js_no_webrtc = build_protection_init_script(&policy, false);
+        assert!(js_no_webrtc.contains("blockWebrtc: false"));
+        assert!(js_no_webrtc.contains("HTMLAnchorElement"));
+    }
+}

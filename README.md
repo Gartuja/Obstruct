@@ -17,10 +17,10 @@
 - **Escudos configuráveis**: bloqueio nativo de rastreadores, anúncios da web e do YouTube.
 - **Anti-Social Embeds & Filtros Customizados**
 - **HTTPS Obrigatório e De-AMP**
-- **Proteção contra Fingerprinting e WebRTC**: mitigação para canvas, WebGL, áudio, preferência de idioma e políticas granulares de exposição de IP via WebRTC.
+- **Proteção contra Fingerprinting, WebRTC e Cabeçalhos**: mitigação para canvas, WebGL, áudio, preferência de idioma, bloqueio de `RTCPeerConnection` no JavaScript/WebKit, remoção de `Referer` cross-site, cabeçalhos `X-Forwarded-For`/Client Hints e auditoria `<a ping>`.
 - **Bloqueio ao Windows Recall**
 - **Proteção de Navegação e Downloads**: detecção de domínios internacionais suspeitos (Punycode), bloqueio de esquemas externos silenciosos, confirmação para pop-ups e bloqueio preventivo de arquivos executáveis potencialmente perigosos.
-- **Guia Anônima e Abas Tor / SOCKS5**
+- **Guia Anônima e Ocultação de IP via Tor / SOCKS5 (fail-closed)**: abas Tor dedicadas ou modo global de ocultação de IP em todas as abas via SOCKS5, bloqueando conexões diretas caso o proxy Tor esteja indisponível.
 
 ## Atalhos de Teclado
 

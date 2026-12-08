@@ -235,6 +235,55 @@ static BLOCKED_TRACKER_DOMAINS: LazyLock<HashSet<&'static str>> = LazyLock::new(
         "minero.cc",
         "webminepool.com",
         "monerominer.rocks",
+        "ads.yahoo.com",
+        "gemini.yahoo.com",
+        "analytics.yahoo.com",
+        "bingads.microsoft.com",
+        "mc.yandex.ru",
+        "mc.yandex.com",
+        "sentry.io",
+        "ingest.sentry.io",
+        "browser.sentry-cdn.com",
+        "bugsnag.com",
+        "datadoghq.com",
+        "browser-intake-datadoghq.com",
+        "js.hs-scripts.com",
+        "js.hs-analytics.net",
+        "track.hubspot.com",
+        "marketo.net",
+        "mktoresp.com",
+        "pardot.com",
+        "intercom.io",
+        "widget.intercom.io",
+        "drift.com",
+        "onesignal.com",
+        "pushengage.com",
+        "adsterra.com",
+        "effectivegatecpm.com",
+        "profitablecpmrate.com",
+        "clickadu.com",
+        "hilltopads.com",
+        "monetag.com",
+        "admaven.com",
+        "adskeeper.com",
+        "bidvertiser.com",
+        "infolinks.com",
+        "buysellads.com",
+        "exosrv.com",
+        "realsrv.com",
+        "tsyndicate.com",
+        "trafficstars.com",
+        "adition.com",
+        "yieldlab.net",
+        "id5-sync.com",
+        "sharedid.org",
+        "pubcid.org",
+        "liveramp.com",
+        "permutive.com",
+        "crwdcntrl.net",
+        "confiant-integrations.net",
+        "stats.wp.com",
+        "pixel.wp.com",
     ])
 });
 
@@ -257,6 +306,11 @@ static YOUTUBE_AD_DOMAINS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     HashSet::from([
         "googleads.g.doubleclick.net",
         "static.doubleclick.net",
+        "pubads.g.doubleclick.net",
+        "securepubads.g.doubleclick.net",
+        "stats.g.doubleclick.net",
+        "cm.g.doubleclick.net",
+        "m.doubleclick.net",
         "ad.doubleclick.net",
         "mediavisor.doubleclick.net",
         "adclick.g.doubleclick.net",
@@ -265,6 +319,8 @@ static YOUTUBE_AD_DOMAINS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
         "s0.2mdn.net",
         "tpc.googlesyndication.com",
         "pagead2.googlesyndication.com",
+        "ade.googlesyndication.com",
+        "partner.googleadservices.com",
         "googlesyndication.com",
         "imasdk.googleapis.com",
         "ads.youtube.com",
@@ -297,11 +353,20 @@ static EXTRA_MALWARE_DOMAINS: LazyLock<HashSet<&'static str>> = LazyLock::new(||
     HashSet::from([
         "malware-test.example",
         "iplogger.org",
+        "iplogger.com",
+        "iplogger.ru",
+        "ezstat.ru",
+        "iplis.ru",
+        "02ip.ru",
         "grabify.link",
         "blasze.com",
         "2no.co",
         "yip.su",
         "bmwforum.co",
+        "lovebird.guru",
+        "trulove.guru",
+        "dateing.club",
+        "otherhalf.life",
     ])
 });
 
@@ -343,6 +408,27 @@ static TRACKING_PARAMS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
         "oly_anon_id",
         "rb_clickid",
         "s_cid",
+        "_ga",
+        "_gl",
+        "twclid",
+        "ttclid",
+        "li_fat_id",
+        "igsh",
+        "ref_src",
+        "ref_url",
+        "spm",
+        "scm",
+        "sc_channel",
+        "sc_campaign",
+        "sc_content",
+        "sc_medium",
+        "sc_outcome",
+        "s_kwcid",
+        "ef_id",
+        "gad_source",
+        "gbraid",
+        "wbraid",
+        "trk",
     ])
 });
 
@@ -567,13 +653,16 @@ pub fn should_block_resource(
         if path.contains("/fbevents.js")
             || path.contains("/gtag/js")
             || path.contains("/gtm.js")
+            || path.contains("/analytics.js")
+            || path.contains("/telemetry")
             || path.contains("/pagead/")
             || path.contains("/doubleclick/")
-            || path.contains("/telemetry")
             || path.ends_with("/pixel.gif")
             || path.ends_with("/beacon")
+            || path.ends_with("/beacon.js")
             || path.ends_with("/ads.js")
             || path.ends_with("/prebid.js")
+            || path.ends_with("/collect")
         {
             return Some(format!("{req_host} (agressivo)"));
         }
@@ -700,7 +789,10 @@ pub fn strip_tracking_params(raw_url: &str) -> String {
 
     let kept: Vec<(String, String)> = parsed
         .query_pairs()
-        .filter(|(k, _)| !TRACKING_PARAMS.contains(k.to_ascii_lowercase().as_str()))
+        .filter(|(k, _)| {
+            let kl = k.to_ascii_lowercase();
+            !kl.starts_with("utm_") && !TRACKING_PARAMS.contains(kl.as_str())
+        })
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
 
@@ -1157,5 +1249,30 @@ mod tests {
             &cfg
         )
         .is_some());
+    }
+
+    #[test]
+    fn blocks_ip_loggers_utm_prefixes_and_aggressive_tracker_paths() {
+        let stripped = strip_tracking_params(
+            "https://exemplo.com/post?utm_source=x&utm_custom_campaign=y&gbraid=z&id=42",
+        );
+        assert_eq!(stripped, "https://exemplo.com/post?id=42");
+
+        let custom: Vec<String> = Vec::new();
+        let cfg = ResourceEvalConfig {
+            shield_mode: ShieldMode::Aggressive,
+            site_paused: false,
+            filter_br: true,
+            filter_cmp: true,
+            filter_malware: true,
+            allow_fb_embeds: false,
+            allow_x_embeds: false,
+            allow_linkedin_embeds: false,
+            custom_domains: &custom,
+        };
+        assert!(should_block_resource("https://grabify.link/track123", Some("exemplo.com"), &cfg).is_some());
+        assert!(should_block_resource("https://static.ads-twitter.com/uwt.js", Some("exemplo.com"), &cfg).is_some());
+        assert!(should_block_resource("https://metrics.exemplo.org/analytics.js", Some("exemplo.com"), &cfg).is_some());
+        assert!(should_block_resource("https://exemplo.com/app.js", Some("exemplo.com"), &cfg).is_none());
     }
 }

@@ -68,7 +68,7 @@ use wry::{
 
 const BASE_CHROME_HEIGHT: u32 = 86;
 const PROMPT_HEIGHT: u32 = 44;
-const DRAWER_HEIGHT: u32 = 184;
+const DRAWER_HEIGHT: u32 = 198;
 
 fn default_neg_one() -> i32 {
     -1
@@ -1077,6 +1077,8 @@ impl BrowserApp {
             sp.block_scripts = s.block_scripts;
             sp.block_fingerprinting = s.block_fingerprinting;
             sp.block_lang_fingerprint = s.block_lang_fingerprint;
+            sp.block_webrtc_js = s.block_webrtc_js;
+            sp.strict_referrer = s.strict_referrer;
             sp.send_dnt = s.send_dnt;
             sp.cookie_policy = s.cookie_policy;
             sp.filter_br = s.filter_br;
@@ -1599,19 +1601,33 @@ impl BrowserApp {
             .find(|t| t.id == tab_id)
             .map(|t| (t.is_private, t.is_tor))
             .unwrap_or((false, false));
+        let effective_tor = is_tor || self.store.settings.hide_ip_via_tor;
 
         #[cfg(target_os = "windows")]
-        let env = if is_tor {
+        let env = if effective_tor {
             match self.ensure_tor_environment() {
                 Some(e) => e,
                 None => {
+                    let data_dir = PersistentStore::data_dir();
+                    if !self.tor_install.running && tor::locate_tor_binary(&data_dir).is_none() {
+                        self.pending_tor_url = Some((tab_id, url.to_string()));
+                        self.tor_guard.kill();
+                        tor::stop_managed_tor_processes(&data_dir);
+                        self.tor_install = TorInstallState {
+                            running: true,
+                            progress_msg: "Baixando motor Tor oficial para ocultar seu IP (bloqueio fail-closed ativo)..."
+                                .to_string(),
+                            ..Default::default()
+                        };
+                        tor::spawn_tor_installer(data_dir, self.proxy.clone());
+                    }
                     self.show_security_block(
                         tab_id,
                         url.to_string(),
                         "tor_unavailable",
-                        "Conexão Tor / SOCKS5 não disponível".to_string(),
+                        "Conexão direta bloqueada (IP Protegido via Tor)".to_string(),
                         format!(
-                            "Não foi possível conectar ao proxy Tor local ({}). Inicie o Tor/Orbot ou verifique a porta em Configurações > Tor.",
+                            "O modo de ocultação de IP via Tor ({}) ainda está inicializando ou baixando o motor Tor. Nenhuma conexão direta foi feita para proteger seu IP real.",
                             self.store.settings.tor_proxy_addr
                         ),
                         false,
@@ -1624,17 +1640,30 @@ impl BrowserApp {
         };
 
         #[cfg(target_os = "linux")]
-        let tor_socks = if is_tor {
+        let tor_socks = if effective_tor {
             match self.ensure_tor_proxy_addr() {
                 Some(a) => Some(a),
                 None => {
+                    let data_dir = PersistentStore::data_dir();
+                    if !self.tor_install.running && tor::locate_tor_binary(&data_dir).is_none() {
+                        self.pending_tor_url = Some((tab_id, url.to_string()));
+                        self.tor_guard.kill();
+                        tor::stop_managed_tor_processes(&data_dir);
+                        self.tor_install = TorInstallState {
+                            running: true,
+                            progress_msg: "Localizando/configurando motor Tor para ocultar seu IP (bloqueio fail-closed ativo)..."
+                                .to_string(),
+                            ..Default::default()
+                        };
+                        tor::spawn_tor_installer(data_dir, self.proxy.clone());
+                    }
                     self.show_security_block(
                         tab_id,
                         url.to_string(),
                         "tor_unavailable",
-                        "Conexão Tor / SOCKS5 não disponível".to_string(),
+                        "Conexão direta bloqueada (IP Protegido via Tor)".to_string(),
                         format!(
-                            "Não foi possível conectar ao proxy Tor local ({}). Inicie o Tor ou verifique a porta em Configurações > Tor.",
+                            "O modo de ocultação de IP via Tor ({}) não encontrou um proxy ativo. Nenhuma conexão direta foi feita para proteger seu IP real.",
                             self.store.settings.tor_proxy_addr
                         ),
                         false,
@@ -1672,14 +1701,14 @@ impl BrowserApp {
             WebViewBuilder::new()
                 .with_environment(env)
                 .with_incognito(is_private || is_tor)
-                .with_browser_extensions_enabled(!is_tor)
+                .with_browser_extensions_enabled(!effective_tor)
                 .with_theme(wry_theme)
                 .with_scroll_bar_style(ScrollBarStyle::FluentOverlay)
         };
 
         #[cfg(target_os = "linux")]
         let mut builder = {
-            let mut b = if is_private || is_tor {
+            let mut b = if is_private || effective_tor {
                 WebViewBuilder::new().with_incognito(true)
             } else {
                 WebViewBuilder::new_with_web_context(&mut self.web_ctx)
@@ -1736,7 +1765,7 @@ impl BrowserApp {
                     de_amp: np.de_amp,
                     unwrap_redirects: np.unwrap_redirects,
                     tor_only_onion: np.tor_only_onion,
-                    is_tor_tab: is_tor,
+                    is_tor_tab: effective_tor,
                     http_exceptions: &np.http_exceptions,
                 };
                 match security::evaluate_navigation(&uri, &opts) {
@@ -2069,7 +2098,7 @@ impl BrowserApp {
             de_amp: np.de_amp,
             unwrap_redirects: np.unwrap_redirects,
             tor_only_onion: np.tor_only_onion,
-            is_tor_tab: is_tor,
+            is_tor_tab: is_tor || self.store.settings.hide_ip_via_tor,
             http_exceptions: &np.http_exceptions,
         };
 
@@ -3070,6 +3099,12 @@ impl BrowserApp {
                     "block_lang_fingerprint" => {
                         s.block_lang_fingerprint = !s.block_lang_fingerprint
                     }
+                    "block_webrtc_js" => {
+                        s.block_webrtc_js = !s.block_webrtc_js
+                    }
+                    "strict_referrer" => {
+                        s.strict_referrer = !s.strict_referrer
+                    }
                     "block_microsoft_recall" => {
                         s.block_microsoft_recall = !s.block_microsoft_recall;
                         self.apply_theme_and_recall_to_window();
@@ -3086,6 +3121,12 @@ impl BrowserApp {
                     "clear_on_exit" => s.clear_on_exit = !s.clear_on_exit,
                     "tor_enabled" => s.tor_enabled = !s.tor_enabled,
                     "tor_only_onion" => s.tor_only_onion = !s.tor_only_onion,
+                    "hide_ip_via_tor" => {
+                        s.hide_ip_via_tor = !s.hide_ip_via_tor;
+                        if s.hide_ip_via_tor {
+                            s.tor_enabled = true;
+                        }
+                    }
                     "zero_telemetry_p3a_off" => {
                         s.zero_telemetry_p3a_off = !s.zero_telemetry_p3a_off
                     }
@@ -3129,6 +3170,78 @@ impl BrowserApp {
                 self.sync_policies();
                 if key == "extensions_allow_incognito" {
                     self.sync_extensions_live_state();
+                }
+                if key == "hide_ip_via_tor" {
+                    let active_id = self.active_tab_id;
+                    let enabled = self.store.settings.hide_ip_via_tor;
+                    let settings_snapshot = self.store.settings.clone();
+                    let mut reload_active: Option<String> = None;
+                    for tab in &mut self.tabs {
+                        if !tab.url.starts_with("obstruct://") {
+                            tab.webview = None;
+                            tab.tucked_webview_url = None;
+                            tab.is_hibernated = tab.id != active_id;
+                            update_tab_security_status(tab, &settings_snapshot);
+                            if tab.id == active_id {
+                                reload_active = Some(tab.url.clone());
+                            }
+                        } else if tab.url == "obstruct://blocked" {
+                            if let Some(w) = &tab.pending_warning {
+                                if w.reason_code == "tor_unavailable" && !enabled {
+                                    reload_active = Some(w.target_url.clone());
+                                }
+                            }
+                        }
+                    }
+                    if enabled {
+                        let ready = {
+                            #[cfg(target_os = "windows")]
+                            {
+                                self.ensure_tor_environment().is_some()
+                            }
+                            #[cfg(target_os = "linux")]
+                            {
+                                self.ensure_tor_proxy_addr().is_some()
+                            }
+                        };
+                        if ready {
+                            self.set_notice(
+                                "IP oculto ativo: todas as abas agora passam pelo Tor (fail-closed)."
+                                    .to_string(),
+                            );
+                        } else {
+                            let data_dir = PersistentStore::data_dir();
+                            if !self.tor_install.running && tor::locate_tor_binary(&data_dir).is_none()
+                            {
+                                self.tor_guard.kill();
+                                tor::stop_managed_tor_processes(&data_dir);
+                                self.tor_install = TorInstallState {
+                                    running: true,
+                                    progress_msg: "Baixando motor Tor oficial para ocultar seu IP..."
+                                        .to_string(),
+                                    ..Default::default()
+                                };
+                                tor::spawn_tor_installer(data_dir, self.proxy.clone());
+                                self.set_notice(
+                                    "Baixando motor Tor oficial para ocultar seu IP (conexão direta bloqueada)."
+                                        .to_string(),
+                                );
+                            } else {
+                                self.set_notice(
+                                    "Ocultação de IP ativa (fail-closed): aguardando proxy Tor."
+                                        .to_string(),
+                                );
+                            }
+                        }
+                    } else {
+                        self.set_notice(
+                            "Ocultação global de IP via Tor desativada.".to_string(),
+                        );
+                    }
+                    if let Some(url) = reload_active {
+                        self.navigate_tab(active_id, &url);
+                        return;
+                    }
                 }
                 self.relayout();
                 self.push_ui_state();
@@ -4271,9 +4384,12 @@ impl BrowserApp {
                 self.tor_install = st;
                 if finished_ok {
                     if let Some((tab_id, pending_url)) = self.pending_tor_url.take() {
+                        let hide_all = self.store.settings.hide_ip_via_tor;
                         if let Some(tab) = self.tab_mut(tab_id) {
-                            tab.is_tor = true;
-                            tab.is_private = true;
+                            if !hide_all {
+                                tab.is_tor = true;
+                                tab.is_private = true;
+                            }
                             tab.webview = None;
                             tab.pending_warning = None;
                         }
@@ -4312,9 +4428,14 @@ fn update_tab_security_status(tab: &mut TabRuntime, settings: &state::Settings) 
         return;
     }
 
-    if tab.is_tor {
+    if tab.is_tor || settings.hide_ip_via_tor {
         tab.security_level = SecurityLevel::Private;
-        tab.security_note = "Janela privada Tor/SOCKS5: tráfego roteado pelo proxy local.".to_string();
+        tab.security_note = if settings.hide_ip_via_tor {
+            "IP Oculto via Tor: todo o tráfego roteado pelo proxy Tor/SOCKS5 (fail-closed)."
+                .to_string()
+        } else {
+            "Janela privada Tor/SOCKS5: tráfego roteado pelo proxy local.".to_string()
+        };
         return;
     }
 
@@ -4495,7 +4616,7 @@ fn main() -> wry::Result<()> {
             WryTheme::Light
         };
         let mut browser_args = format!(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeShopping,msEdgeFollowableWebsites,msEdgeCollections,msEdgeSidePane,msEdgeWorkspaces,msEdgeWallet,msEdgeAutofillEnableSaveCard,msEdgeMiniMenu,msEdgeReadingView,InterestCohort,Floc,PrivacySandboxAdsAPIs,OptimizationHints,OptimizationHintsFetching,NavigationPredictor,SpeculativeServiceWorkerStartOnQueryInput,LoadingPredictor,NetworkTimeServiceQuerying,MediaRouter,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,HeavyAdIntervention,AutofillServerCommunication,MetricsReporting,TranslateUI --enable-features=QuickIntensiveWakeUpThrottlingAfterLoading,UseEcoQoSForBackgroundProcess --disk-cache-size=10485760 --media-cache-size=4194304 --aggressive-cache-discard --num-raster-threads=1 --disable-background-networking --disable-component-update --disable-sync --disable-breakpad --disable-domain-reliability --no-pings --renderer-process-limit=2 --js-flags=--optimize-for-size --webrtc-ip-handling-policy={} --process-per-site",
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeShopping,msEdgeFollowableWebsites,msEdgeCollections,msEdgeSidePane,msEdgeWorkspaces,msEdgeWallet,msEdgeAutofillEnableSaveCard,msEdgeMiniMenu,msEdgeReadingView,InterestCohort,Floc,PrivacySandboxAdsAPIs,BrowsingTopics,Fledge,AttributionReportingCrossAppWeb,ProtectedAudiences,Reporting,NetworkErrorLogging,FirstPartySets,RelatedWebsiteSets,OptimizationHints,OptimizationHintsFetching,NavigationPredictor,SpeculativeServiceWorkerStartOnQueryInput,LoadingPredictor,NetworkTimeServiceQuerying,MediaRouter,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,HeavyAdIntervention,AutofillServerCommunication,MetricsReporting,TranslateUI --enable-features=QuickIntensiveWakeUpThrottlingAfterLoading,UseEcoQoSForBackgroundProcess --disk-cache-size=8388608 --media-cache-size=4194304 --aggressive-cache-discard --num-raster-threads=1 --disable-background-networking --disable-component-update --disable-client-side-phishing-detection --disable-sync --disable-breakpad --disable-domain-reliability --no-pings --renderer-process-limit=2 --js-flags=--optimize-for-size --webrtc-ip-handling-policy={} --process-per-site",
             store.settings.webrtc_policy.flag_value()
         );
         if !store.settings.speech_recognition_local {
