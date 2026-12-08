@@ -4149,7 +4149,6 @@ fn main() -> wry::Result<()> {
         eprintln!("[smoke] start");
     }
     memory::enable_host_timer_efficiency();
-    webview_ext::prepare_linux_memory_limits();
     let store = PersistentStore::load();
     if smoke_test {
         eprintln!("[smoke] store_loaded");
@@ -4199,6 +4198,7 @@ fn main() -> wry::Result<()> {
     if smoke_test {
         eprintln!("[smoke] window_built");
     }
+    webview_ext::prepare_linux_memory_limits();
 
     #[cfg(target_os = "linux")]
     let gtk_fixed = {

@@ -1619,6 +1619,9 @@ mod platform {
     }
 
     pub fn prepare_linux_memory_limits() {
+        if !gtk::is_initialized() {
+            return;
+        }
         let mut mps = MemoryPressureSettings::new();
         mps.set_memory_limit(192);
         mps.set_conservative_threshold(0.50);
