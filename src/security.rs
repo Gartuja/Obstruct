@@ -783,7 +783,12 @@ pub fn resolve_omnibox_input(input: &str, engine: SearchEngine) -> String {
     }
 
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
+    if lower == "about:blank"
+        || lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("chrome-extension://")
+        || lower.starts_with("extension://")
+    {
         return trimmed.to_string();
     }
 
@@ -830,6 +835,16 @@ pub fn evaluate_navigation(raw_url: &str, opts: &NavigationEvalOpts<'_>) -> Navi
     }
 
     let lower = trimmed.to_ascii_lowercase();
+    if lower == "about:blank"
+        || lower.starts_with("chrome-extension://")
+        || lower.starts_with("extension://")
+    {
+        return NavigationDecision::Allow {
+            url: trimmed.to_string(),
+            upgraded_from_http: false,
+            punycode_warning: false,
+        };
+    }
     if lower.starts_with("javascript:")
         || lower.starts_with("vbscript:")
         || lower.starts_with("data:text/html")

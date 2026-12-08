@@ -8,6 +8,7 @@ mod speedtest;
 mod state;
 mod tor;
 mod ui;
+mod updater;
 mod webview_ext;
 
 use crate::security::{
@@ -21,6 +22,7 @@ use crate::state::{
     SidebarPosition, TabHoverMode, TabRuntime, TabSnapshot, TabWidthMode, internal_page_title,
 };
 use crate::tor::{TorInstallState, TorProcessGuard};
+use crate::updater::UpdateState;
 use crate::webview_ext::{BrowserEvent, ShieldPolicy, ShortcutAction};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -28,7 +30,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
-use tao::dpi::LogicalSize;
+use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 #[cfg(target_os = "linux")]
@@ -92,10 +94,9 @@ fn serve_obstruct_protocol(
             .uri()
             .query()
             .and_then(|q| {
-                q.split('&')
-                    .filter_map(|kv| kv.split_once('='))
-                    .find(|(k, _)| *k == "id")
-                    .map(|(_, v)| v.to_string())
+                url::form_urlencoded::parse(q.as_bytes())
+                    .find(|(k, _)| k == "id")
+                    .map(|(_, v)| v.into_owned())
             })
             .unwrap_or_default();
         if let Ok(list) = ext_shared.read() {
@@ -112,7 +113,7 @@ fn serve_obstruct_protocol(
         return Response::builder()
             .header("Content-Type", "image/svg+xml; charset=utf-8")
             .body(Cow::Borrowed(
-                br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="%235eead4" stroke-width="1.8"><path d="M19 11V9a2 2 0 0 0-2-2h-2V5a2 2 0 1 0-4 0v2H9a2 2 0 0 0-2 2v2H5a2 2 0 1 0 0 4h2v2a2 2 0 0 0 2 2h2v-2a2 2 0 1 1 4 0v2h2a2 2 0 0 0 2-2v-2h2a2 2 0 1 0 0-4h-2z"/></svg>"#
+                br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#5eead4" stroke-width="1.8"><path d="M19 11V9a2 2 0 0 0-2-2h-2V5a2 2 0 1 0-4 0v2H9a2 2 0 0 0-2 2v2H5a2 2 0 1 0 0 4h2v2a2 2 0 0 0 2 2h2v-2a2 2 0 1 1 4 0v2h2a2 2 0 0 0 2-2v-2h2a2 2 0 1 0 0-4h-2z"/></svg>"##
                     as &'static [u8],
             ))
             .unwrap();
@@ -185,6 +186,17 @@ enum UiCommand {
     },
     CloseTab {
         id: u64,
+    },
+    ReorderTab {
+        id: u64,
+        to_index: usize,
+    },
+    DetachTab {
+        id: u64,
+        #[serde(default)]
+        screen_x: i32,
+        #[serde(default)]
+        screen_y: i32,
     },
     NavigateActive {
         input: String,
@@ -329,6 +341,8 @@ enum UiCommand {
     },
     OpenSpeedTest,
     RunSpeedTest,
+    CheckUpdates,
+    ApplyUpdate,
     PickHomeWallpaper,
     ClearHomeWallpaper,
     DragWindow,
@@ -396,6 +410,7 @@ struct InternalPayload {
     native_extensions_supported: bool,
     blocked_page: Option<BlockedPageData>,
     speed_test: SpeedTestState,
+    update_state: UpdateState,
 }
 
 #[derive(Serialize)]
@@ -465,6 +480,8 @@ struct BrowserApp {
     #[cfg(target_os = "windows")]
     last_clipboard_seq: u32,
     web_extensions_synced: bool,
+    loaded_profile_ext_ids: HashSet<String>,
+    pending_ext_open: Option<(String, bool)>,
     ext_install_busy: bool,
     ext_install_msg: String,
 
@@ -481,6 +498,7 @@ struct BrowserApp {
     last_internal_hash: u64,
     last_popover_hash: u64,
     speed_test: SpeedTestState,
+    update_state: UpdateState,
 
     shield_policy: Arc<RwLock<ShieldPolicy>>,
     nav_policy: Arc<RwLock<NavPolicy>>,
@@ -739,7 +757,12 @@ impl BrowserApp {
     }
 
     #[cfg(target_os = "windows")]
-    fn spawn_extension_popup_webview(&mut self, ext_id: &str, bounds: Rect) -> Option<WebView> {
+    fn spawn_extension_popup_webview(
+        &mut self,
+        ext_id: &str,
+        bounds: Rect,
+        defer_nav: bool,
+    ) -> Option<WebView> {
         let rec = self.store.extensions.iter().find(|e| e.id == ext_id)?.clone();
         let rel = rec.popup_path.as_deref()?.trim_start_matches('/');
         let rt_id = if !rec.runtime_id.is_empty() {
@@ -747,7 +770,11 @@ impl BrowserApp {
         } else {
             rec.id.as_str()
         };
-        let popup_url = format!("chrome-extension://{rt_id}/{rel}");
+        let popup_url = if defer_nav {
+            "about:blank".to_string()
+        } else {
+            format!("chrome-extension://{rt_id}/{rel}")
+        };
         let proxy_new = self.proxy.clone();
         let wry_theme = if self.store.settings.theme == AppTheme::Dark {
             WryTheme::Dark
@@ -762,10 +789,18 @@ impl BrowserApp {
             .with_browser_extensions_enabled(true)
             .with_bounds(bounds)
             .with_navigation_handler(|uri| {
-                uri.starts_with("chrome-extension://") || uri.starts_with("extension://")
+                uri == "about:blank"
+                    || uri.starts_with("chrome-extension://")
+                    || uri.starts_with("extension://")
+                    || uri.starts_with("blob:")
+                    || uri.starts_with("data:")
             })
             .with_new_window_req_handler(move |uri, _| {
-                if uri.starts_with("http://") || uri.starts_with("https://") {
+                if uri.starts_with("http://")
+                    || uri.starts_with("https://")
+                    || uri.starts_with("chrome-extension://")
+                    || uri.starts_with("extension://")
+                {
                     let _ = proxy_new.send_event(BrowserEvent::NewTabRequested {
                         url: uri,
                         is_private: false,
@@ -846,7 +881,10 @@ impl BrowserApp {
                 {
                     let rect = self.compute_popover_rect();
                     if self.ext_popup_webview.is_none() {
-                        self.ext_popup_webview = self.spawn_extension_popup_webview(&ext_id, rect);
+                        let defer = !self.web_extensions_synced
+                            || !self.loaded_profile_ext_ids.contains(&ext_id);
+                        self.ext_popup_webview =
+                            self.spawn_extension_popup_webview(&ext_id, rect, defer);
                     }
                     if let Some(ep) = &self.ext_popup_webview {
                         self.set_webview_bounds(ep, rect);
@@ -1252,6 +1290,7 @@ impl BrowserApp {
                         native_extensions_supported: cfg!(target_os = "windows"),
                         blocked_page: tab.pending_warning.clone(),
                         speed_test: self.speed_test.clone(),
+                        update_state: self.update_state.clone(),
                     };
                     if let Ok(json) = serde_json::to_string(&payload) {
                         let h = hash_u64(&json);
@@ -1349,8 +1388,85 @@ impl BrowserApp {
         self.notice_banner = Some(format!("Extensão \"{}\" instalada no Obstruct.", rec.name));
         self.notice_ticks = 4;
         self.web_extensions_synced = false;
+        self.loaded_profile_ext_ids.clear();
         self.sync_extensions_live_state();
         self.ui_dirty = true;
+    }
+
+    fn extension_target_url(&self, ext_id: &str, is_options: bool) -> Option<String> {
+        let rec = self.store.extensions.iter().find(|e| e.id == ext_id)?;
+        let raw_rel = if is_options {
+            rec.options_path.as_deref()?
+        } else {
+            rec.popup_path.as_deref()?
+        };
+        let rt_id = if !rec.runtime_id.is_empty() {
+            rec.runtime_id.as_str()
+        } else {
+            rec.id.as_str()
+        };
+        Some(format!("chrome-extension://{rt_id}/{}", raw_rel.trim_start_matches('/')))
+    }
+
+    fn reorder_tab(&mut self, id: u64, to_index: usize) {
+        let Some(from_idx) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let clamped_to = to_index.min(self.tabs.len().saturating_sub(1));
+        if from_idx == clamped_to {
+            return;
+        }
+        let tab = self.tabs.remove(from_idx);
+        self.tabs.insert(clamped_to, tab);
+        self.push_ui_state();
+    }
+
+    fn detach_tab(&mut self, id: u64, screen_x: i32, screen_y: i32) {
+        if self.tabs.len() <= 1 {
+            return;
+        }
+        let Some(pos) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let (url, is_private, is_tor) = {
+            let t = &self.tabs[pos];
+            (t.url.clone(), t.is_private, t.is_tor)
+        };
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let mut cmd = std::process::Command::new(exe);
+        let x = (screen_x - 160).max(0);
+        let y = (screen_y - 20).max(0);
+        cmd.arg("--detached-url")
+            .arg(&url)
+            .arg("--pos")
+            .arg(format!("{x},{y}"));
+        if is_private {
+            cmd.arg("--private");
+        }
+        if is_tor {
+            cmd.arg("--tor");
+        }
+        if cmd.spawn().is_err() {
+            return;
+        }
+
+        let _removed = self.tabs.remove(pos);
+        if self.active_tab_id == id {
+            let next_pos = pos.min(self.tabs.len().saturating_sub(1));
+            self.active_tab_id = self.tabs[next_pos].id;
+            if let Some(next_tab) = self.tabs.get(next_pos) {
+                if next_tab.is_hibernated && !next_tab.url.starts_with("obstruct://") {
+                    let wake_id = next_tab.id;
+                    let wake_url = next_tab.url.clone();
+                    self.create_tab_webview(wake_id, &wake_url);
+                }
+            }
+        }
+        self.close_chrome_popovers();
+        self.show_active_surface();
+        self.push_ui_state();
     }
 
     fn show_active_surface(&mut self) {
@@ -1605,7 +1721,12 @@ impl BrowserApp {
                     }
                     return false;
                 }
-                if uri.starts_with("chrome-extension://") || uri.starts_with("extension://") {
+                if uri == "about:blank"
+                    || uri.starts_with("chrome-extension://")
+                    || uri.starts_with("extension://")
+                    || uri.starts_with("blob:")
+                    || uri.starts_with("data:")
+                {
                     return !is_tor;
                 }
                 let np = nav_policy.read().map(|g| g.clone()).unwrap_or_default();
@@ -2554,6 +2675,12 @@ impl BrowserApp {
                 self.switch_tab(id);
             }
             UiCommand::CloseTab { id } => self.close_tab(id),
+            UiCommand::ReorderTab { id, to_index } => self.reorder_tab(id, to_index),
+            UiCommand::DetachTab {
+                id,
+                screen_x,
+                screen_y,
+            } => self.detach_tab(id, screen_x, screen_y),
             UiCommand::NavigateActive { input } => {
                 let id = self.active_tab_id;
                 self.close_chrome_popovers();
@@ -2831,12 +2958,15 @@ impl BrowserApp {
                         .iter()
                         .any(|e| e.id == id && e.enabled && e.popup_path.is_some());
                     if has_popup {
+                        let ready = self.web_extensions_synced
+                            && self.loaded_profile_ext_ids.contains(&id);
                         self.drawer_open = false;
                         self.popover_webview = None;
                         self.ext_popup_webview = None;
-                        self.popover_kind = PopoverKind::ExtPopup(id);
+                        self.popover_kind = PopoverKind::ExtPopup(id.clone());
                         self.sync_floating_overlays();
-                        if !self.web_extensions_synced {
+                        if !ready {
+                            self.pending_ext_open = Some((id, false));
                             if let Some(ep) = &self.ext_popup_webview {
                                 let desired = self.effective_extensions_for_sync();
                                 webview_ext::sync_profile_extensions(
@@ -2845,7 +2975,6 @@ impl BrowserApp {
                                     false,
                                     self.proxy.clone(),
                                 );
-                                self.web_extensions_synced = true;
                             }
                         }
                     }
@@ -2862,18 +2991,22 @@ impl BrowserApp {
             UiCommand::OpenExtensionOptions { id } => {
                 #[cfg(target_os = "windows")]
                 {
-                    if let Some(rec) = self.store.extensions.iter().find(|e| e.id == id).cloned() {
-                        if let Some(opt) = rec.options_path {
-                            let rt_id = if !rec.runtime_id.is_empty() {
-                                rec.runtime_id
-                            } else {
-                                rec.id
-                            };
-                            let rel = opt.trim_start_matches('/');
-                            let url = format!("chrome-extension://{rt_id}/{rel}");
-                            self.close_chrome_popovers();
+                    if let Some(url) = self.extension_target_url(&id, true) {
+                        self.close_chrome_popovers();
+                        let ready = self.web_extensions_synced
+                            && self.loaded_profile_ext_ids.contains(&id);
+                        if ready {
                             self.new_tab(&url, false, false, true);
+                        } else {
+                            self.pending_ext_open = Some((id, true));
+                            self.new_tab("about:blank", false, false, true);
                         }
+                    } else {
+                        self.set_notice(
+                            "Esta extensão não possui página de opções configurável."
+                                .to_string(),
+                        );
+                        self.push_ui_state();
                     }
                 }
                 #[cfg(not(target_os = "windows"))]
@@ -3311,16 +3444,41 @@ impl BrowserApp {
             UiCommand::InstallTorEngine { url } => {
                 if !self.tor_install.running {
                     let target = url.trim().to_string();
+                    let data_dir = PersistentStore::data_dir();
+                    if !target.is_empty() && tor::locate_tor_binary(&data_dir).is_some() {
+                        if let Some(addr) = tor::ensure_tor_proxy_running(
+                            &self.store.settings.tor_proxy_addr,
+                            &data_dir,
+                            &mut self.tor_guard,
+                        ) {
+                            self.store.settings.tor_proxy_addr = addr.clone();
+                            self.store.settings.tor_enabled = true;
+                            self.store.save();
+                            self.tor_status = format!("Conectado ao proxy SOCKS5/Tor em {addr}.");
+                            let id = self.active_tab_id;
+                            if let Some(tab) = self.tab_mut(id) {
+                                tab.is_tor = true;
+                                tab.is_private = true;
+                                tab.webview = None;
+                                tab.pending_warning = None;
+                            }
+                            self.navigate_tab(id, &target);
+                            return;
+                        }
+                    }
                     if !target.is_empty() {
                         self.pending_tor_url = Some((self.active_tab_id, target));
                     }
+                    self.tor_guard.kill();
+                    tor::stop_managed_tor_processes(&data_dir);
                     self.tor_install = TorInstallState {
                         running: true,
-                        progress_msg: "Iniciando download do motor Tor oficial...".to_string(),
+                        progress_msg: "Encerrando processos antigos e iniciando download do Tor..."
+                            .to_string(),
                         ..Default::default()
                     };
                     self.push_ui_state();
-                    tor::spawn_tor_installer(PersistentStore::data_dir(), self.proxy.clone());
+                    tor::spawn_tor_installer(data_dir, self.proxy.clone());
                 }
             }
             UiCommand::OpenSpeedTest => {
@@ -3338,6 +3496,34 @@ impl BrowserApp {
                     };
                     self.push_ui_state();
                     speedtest::spawn_speed_test(self.proxy.clone());
+                }
+            }
+            UiCommand::CheckUpdates => {
+                if !self.update_state.checking && !self.update_state.downloading {
+                    self.update_state.checking = true;
+                    self.update_state.error = None;
+                    self.update_state.progress_msg = "Consultando GitHub Releases...".to_string();
+                    self.push_ui_state();
+                    updater::spawn_check_updates(self.proxy.clone());
+                }
+            }
+            UiCommand::ApplyUpdate => {
+                if !self.update_state.downloading {
+                    if let (Some(url), Some(name)) = (
+                        self.update_state.asset_url.clone(),
+                        self.update_state.asset_name.clone(),
+                    ) {
+                        let ver = self
+                            .update_state
+                            .latest_version
+                            .clone()
+                            .unwrap_or_else(|| updater::CURRENT_VERSION.to_string());
+                        self.update_state.downloading = true;
+                        self.update_state.error = None;
+                        self.update_state.progress_msg = format!("Baixando {name}...");
+                        self.push_ui_state();
+                        updater::spawn_apply_update(url, name, ver, self.proxy.clone());
+                    }
                 }
             }
             UiCommand::PickHomeWallpaper => {
@@ -3924,6 +4110,7 @@ impl BrowserApp {
                     _ => None,
                 };
                 for (id, rt_id, enabled) in items {
+                    self.loaded_profile_ext_ids.insert(id.clone());
                     if let Some(ext) = self
                         .store
                         .extensions
@@ -3942,14 +4129,49 @@ impl BrowserApp {
                         }
                     }
                 }
+                self.web_extensions_synced = true;
                 if changed {
                     self.store.save();
-                    if updated_open_popup {
-                        self.ext_popup_webview = None;
-                        self.sync_floating_overlays();
+                }
+                if let Some((pend_id, is_options)) = self.pending_ext_open.clone() {
+                    if self.loaded_profile_ext_ids.contains(&pend_id) {
+                        self.pending_ext_open = None;
+                        if let Some(target_url) = self.extension_target_url(&pend_id, is_options) {
+                            if is_options {
+                                let aid = self.active_tab_id;
+                                self.navigate_tab(aid, &target_url);
+                            } else if let Some(ep) = &self.ext_popup_webview {
+                                let _ = ep.load_url(&target_url);
+                            } else {
+                                self.ext_popup_webview = None;
+                                self.sync_floating_overlays();
+                            }
+                        }
                     }
+                } else if updated_open_popup {
+                    self.ext_popup_webview = None;
+                    self.sync_floating_overlays();
+                }
+                if changed {
                     self.push_ui_state();
                 }
+            }
+            BrowserEvent::ExtensionSyncError { ext_id, detail } => {
+                if let Some((pend_id, _)) = &self.pending_ext_open {
+                    if pend_id == &ext_id {
+                        self.pending_ext_open = None;
+                    }
+                }
+                self.set_notice(format!("Falha ao carregar extensão ({ext_id}): {detail}"));
+                self.push_ui_state();
+            }
+            BrowserEvent::UpdateStatusChanged(st) => {
+                self.update_state = st;
+                self.push_ui_state();
+            }
+            BrowserEvent::UpdateReadyRestart => {
+                self.close_chrome_popovers();
+                self.should_exit = true;
             }
             BrowserEvent::ExtensionFolderPicked(Some(dir)) => {
                 match extensions::install_unpacked_folder(&dir) {
@@ -4145,6 +4367,32 @@ fn hash_u64(s: &str) -> u64 {
 
 fn main() -> wry::Result<()> {
     let smoke_test = std::env::args().any(|a| a == "--smoke-test");
+    let mut detached_url: Option<String> = None;
+    let mut detached_private = false;
+    let mut detached_tor = false;
+    let mut detached_pos: Option<(i32, i32)> = None;
+    {
+        let mut it = std::env::args().skip(1);
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "--detached-url" => detached_url = it.next(),
+                "--private" => detached_private = true,
+                "--tor" => detached_tor = true,
+                "--pos" => {
+                    if let Some(v) = it.next() {
+                        if let Some((xs, ys)) = v.split_once(',') {
+                            if let (Ok(x), Ok(y)) = (xs.parse::<i32>(), ys.parse::<i32>()) {
+                                detached_pos = Some((x, y));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let is_detached = detached_url.is_some();
+
     if smoke_test {
         eprintln!("[smoke] start");
     }
@@ -4155,7 +4403,7 @@ fn main() -> wry::Result<()> {
     }
     let webview_dir = PersistentStore::webview_data_dir();
 
-    if store.settings.clear_on_exit {
+    if !is_detached && store.settings.clear_on_exit {
         #[cfg(target_os = "windows")]
         let web_profile = webview_dir.join("EBWebView").join("obstruct_web");
         #[cfg(not(target_os = "windows"))]
@@ -4179,7 +4427,6 @@ fn main() -> wry::Result<()> {
         TaoTheme::Light
     };
 
-    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut wb = WindowBuilder::new()
         .with_title("Obstruct")
         .with_decorations(false)
@@ -4188,6 +4435,9 @@ fn main() -> wry::Result<()> {
         .with_min_inner_size(LogicalSize::new(720, 520))
         .with_window_icon(win_icon)
         .with_theme(Some(tao_theme));
+    if let Some((px, py)) = detached_pos {
+        wb = wb.with_position(PhysicalPosition::new(px.max(0), py.max(0)));
+    }
     #[cfg(target_os = "windows")]
     {
         wb = wb.with_taskbar_icon(task_icon);
@@ -4462,6 +4712,8 @@ fn main() -> wry::Result<()> {
         #[cfg(target_os = "windows")]
         last_clipboard_seq: initial_clip_seq,
         web_extensions_synced: false,
+        loaded_profile_ext_ids: HashSet::new(),
+        pending_ext_open: None,
         ext_install_busy: false,
         ext_install_msg: String::new(),
         ram_mb,
@@ -4477,6 +4729,7 @@ fn main() -> wry::Result<()> {
         last_internal_hash: 0,
         last_popover_hash: 0,
         speed_test: SpeedTestState::default(),
+        update_state: UpdateState::default(),
         shield_policy,
         nav_policy,
         perm_policy,
@@ -4486,8 +4739,21 @@ fn main() -> wry::Result<()> {
 
     app.sync_policies();
     app.apply_theme_and_recall_to_window();
-    app.show_active_surface();
-    app.push_ui_state();
+    if let Some(d_url) = detached_url {
+        if let Some(t) = app.tab_mut(1) {
+            t.is_private = detached_private || detached_tor;
+            t.is_tor = detached_tor;
+        }
+        if !d_url.is_empty() && d_url != "obstruct://newtab" {
+            app.navigate_tab(1, &d_url);
+        } else {
+            app.show_active_surface();
+            app.push_ui_state();
+        }
+    } else {
+        app.show_active_surface();
+        app.push_ui_state();
+    }
 
     let mut smoke_tested_tab = false;
     if smoke_test {
@@ -4540,7 +4806,7 @@ fn main() -> wry::Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                if app.store.settings.clear_on_exit {
+                if !is_detached && app.store.settings.clear_on_exit {
                     app.clear_browsing_data(true, true, true, false);
                 } else {
                     app.store.save();
@@ -4551,7 +4817,7 @@ fn main() -> wry::Result<()> {
             Event::UserEvent(browser_event) => {
                 app.handle_event(browser_event);
                 if app.should_exit {
-                    if app.store.settings.clear_on_exit {
+                    if !is_detached && app.store.settings.clear_on_exit {
                         app.clear_browsing_data(true, true, true, false);
                     } else {
                         app.store.save();

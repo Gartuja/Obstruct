@@ -479,8 +479,12 @@ pub fn resolve_manifest_i18n(raw: &str, msgs: &HashMap<String, String>) -> Strin
 }
 
 fn clean_rel_asset_path(raw: &str) -> Option<String> {
-    let s = raw.trim().trim_start_matches('/');
-    if s.is_empty() || s.contains("..") || s.contains('\\') {
+    let norm = raw.trim().replace('\\', "/");
+    let mut s = norm.trim_start_matches('/');
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest.trim_start_matches('/');
+    }
+    if s.is_empty() || s.contains("..") {
         return None;
     }
     Some(s.to_string())
@@ -712,6 +716,7 @@ pub fn extension_icon_mime(path: &Path) -> &'static str {
         .as_deref()
     {
         Some("svg") => "image/svg+xml",
+        Some("ico") => "image/x-icon",
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("webp") => "image/webp",
         Some("gif") => "image/gif",

@@ -9,6 +9,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 #[cfg(target_os = "windows")]
+use windows::Win32::Foundation::CloseHandle;
+#[cfg(target_os = "windows")]
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
     WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
@@ -16,7 +18,17 @@ use windows::Win32::Networking::WinHttp::{
     WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
 };
 #[cfg(target_os = "windows")]
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+    TH32CS_SNAPPROCESS,
+};
+#[cfg(target_os = "windows")]
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+};
+#[cfg(target_os = "windows")]
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -174,12 +186,103 @@ pub fn locate_tor_binary(data_dir: &Path) -> Option<PathBuf> {
     None
 }
 
+pub fn stop_managed_tor_processes(data_dir: &Path) {
+    let tor_root = data_dir.join("tor");
+    #[cfg(target_os = "windows")]
+    {
+        let root_norm = tor_root.to_string_lossy().to_ascii_lowercase();
+        unsafe {
+            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+                return;
+            };
+            let mut entry = PROCESSENTRY32W {
+                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            if Process32FirstW(snap, &mut entry).is_ok() {
+                loop {
+                    let exe_len = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let exe_name = String::from_utf16_lossy(&entry.szExeFile[..exe_len]);
+                    if exe_name.eq_ignore_ascii_case("tor.exe") {
+                        if let Ok(handle) = OpenProcess(
+                            PROCESS_QUERY_LIMITED_INFORMATION
+                                | PROCESS_TERMINATE
+                                | PROCESS_SYNCHRONIZE,
+                            false,
+                            entry.th32ProcessID,
+                        ) {
+                            let mut buf = [0u16; 1024];
+                            let mut len = buf.len() as u32;
+                            if QueryFullProcessImageNameW(
+                                handle,
+                                PROCESS_NAME_FORMAT(0),
+                                PWSTR(buf.as_mut_ptr()),
+                                &mut len,
+                            )
+                            .is_ok()
+                            {
+                                let full =
+                                    String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
+                                if full.starts_with(&root_norm) {
+                                    let _ = TerminateProcess(handle, 0);
+                                    let _ = WaitForSingleObject(handle, 1500);
+                                }
+                            }
+                            let _ = CloseHandle(handle);
+                        }
+                    }
+                    if Process32NextW(snap, &mut entry).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snap);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(entries) = std::fs::read_dir("/proc") {
+            for ent in entries.flatten() {
+                if let Ok(pid) = ent.file_name().to_string_lossy().parse::<i32>() {
+                    if let Ok(target) = std::fs::read_link(ent.path().join("exe")) {
+                        if target.starts_with(&tor_root) {
+                            unsafe {
+                                libc::kill(pid, libc::SIGTERM);
+                            }
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    cleanup_old_tor_files(&tor_root);
+}
+
+fn cleanup_old_tor_files(dir: &Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                cleanup_old_tor_files(&p);
+            } else if p.extension().and_then(|e| e.to_str()) == Some("old") {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
 /// Ensures a Tor SOCKS5 proxy is listening, launching any locally available tor.exe if needed.
 pub fn ensure_tor_proxy_running(
     configured_addr: &str,
     data_dir: &Path,
     guard: &mut TorProcessGuard,
 ) -> Option<String> {
+    cleanup_old_tor_files(&data_dir.join("tor"));
     if let Some(live) = find_reachable_tor_proxy(configured_addr) {
         return Some(live);
     }
@@ -193,15 +296,19 @@ pub fn ensure_tor_proxy_running(
 
     if guard.is_child_alive() {
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(2) {
+        while start.elapsed() < Duration::from_secs(5) {
             if check_socks_port(&target_addr) {
                 return Some(target_addr);
+            }
+            if !guard.is_child_alive() {
+                break;
             }
             std::thread::sleep(Duration::from_millis(120));
         }
     }
 
     guard.kill();
+    stop_managed_tor_processes(data_dir);
 
     let state_dir = data_dir.join("tor_state");
     let _ = std::fs::create_dir_all(&state_dir);
@@ -242,10 +349,13 @@ pub fn ensure_tor_proxy_running(
 
     if let Ok(child) = cmd.spawn() {
         guard.child = Some(child);
-        let deadline = Instant::now() + Duration::from_secs(4);
+        let deadline = Instant::now() + Duration::from_secs(8);
         while Instant::now() < deadline {
             if check_socks_port(&target_addr) {
                 return Some(target_addr);
+            }
+            if !guard.is_child_alive() {
+                break;
             }
             std::thread::sleep(Duration::from_millis(120));
         }
@@ -272,7 +382,7 @@ pub(crate) fn http_get_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, Str
     let (host, path) = parse_https_url(url).ok_or_else(|| "URL inválida".to_string())?;
     unsafe {
         let session = WinHttpOpen(
-            w!("ObstructTorFetcher/1.0"),
+            w!("Obstruct/1.0"),
             WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),
@@ -321,7 +431,7 @@ pub(crate) fn http_get_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, Str
             let _ = WinHttpCloseHandle(req);
             let _ = WinHttpCloseHandle(conn);
             let _ = WinHttpCloseHandle(session);
-            return Err("Falha ao baixar pacote oficial do Tor Project.".to_string());
+            return Err("Falha ao realizar download HTTPS.".to_string());
         }
 
         let mut status: u32 = 0;
@@ -415,7 +525,7 @@ pub(crate) fn http_get_bytes(start_url: &str, max_bytes: usize) -> Result<Vec<u8
             .map_err(|e| format!("Falha TLS em {host}: {e}"))?;
 
         let req = format!(
-            "GET {path_q} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: ObstructTorFetcher/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+            "GET {path_q} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Obstruct/1.0\r\nAccept: application/vnd.github+json, */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
         );
         tls.write_all(req.as_bytes())
             .map_err(|e| format!("Falha ao enviar requisição: {e}"))?;
@@ -524,7 +634,7 @@ fn sanitize_rel_path(raw: &str) -> Option<PathBuf> {
     }
 }
 
-fn extract_tar_gz(bytes: &[u8], dest_dir: &Path) -> Result<(), String> {
+pub(crate) fn extract_tar_gz(bytes: &[u8], dest_dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dest_dir)
         .map_err(|e| format!("Falha ao criar pasta Tor: {e}"))?;
     let mut decoder = GzDecoder::new(bytes);
@@ -592,8 +702,27 @@ fn extract_tar_gz(bytes: &[u8], dest_dir: &Path) -> Result<(), String> {
             if let Some(parent) = out_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            std::fs::write(&out_path, payload)
-                .map_err(|e| format!("Falha ao gravar arquivo Tor {}: {e}", out_path.display()))?;
+            if let Err(first_err) = std::fs::write(&out_path, payload) {
+                if out_path.exists() {
+                    let old_path = out_path.with_extension("old");
+                    let _ = std::fs::remove_file(&old_path);
+                    if std::fs::rename(&out_path, &old_path).is_ok() {
+                        std::fs::write(&out_path, payload).map_err(|e| {
+                            format!("Falha ao gravar arquivo {}: {e}", out_path.display())
+                        })?;
+                    } else {
+                        return Err(format!(
+                            "Falha ao gravar arquivo {}: {first_err}",
+                            out_path.display()
+                        ));
+                    }
+                } else {
+                    return Err(format!(
+                        "Falha ao gravar arquivo {}: {first_err}",
+                        out_path.display()
+                    ));
+                }
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -641,10 +770,11 @@ pub fn spawn_tor_installer(data_dir: PathBuf, proxy: EventLoopProxy<BrowserEvent
 
         send(TorInstallState {
             running: true,
-            progress_msg: "Extraindo binários do Tor...".to_string(),
+            progress_msg: "Encerrando instância Tor antiga e extraindo binários...".to_string(),
             ..Default::default()
         });
 
+        stop_managed_tor_processes(&data_dir);
         let tor_dest = data_dir.join("tor");
         if let Err(e) = extract_tar_gz(&bytes, &tor_dest) {
             send(TorInstallState {

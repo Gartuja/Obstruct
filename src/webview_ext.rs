@@ -190,12 +190,18 @@ pub enum BrowserEvent {
     ExtensionsSynced {
         items: Vec<(String, String, bool)>,
     },
+    ExtensionSyncError {
+        ext_id: String,
+        detail: String,
+    },
     ExtensionFolderPicked(Option<std::path::PathBuf>),
     ExtensionPackagePicked(Option<std::path::PathBuf>),
     WebstoreInstallRequested {
         tab_id: u64,
         ext_id: String,
     },
+    UpdateStatusChanged(crate::updater::UpdateState),
+    UpdateReadyRestart,
     Tick,
 }
 
@@ -821,6 +827,13 @@ mod platform {
                                                 },
                                             );
                                         }
+                                    } else {
+                                        let _ = proxy_add.send_event(
+                                            BrowserEvent::ExtensionSyncError {
+                                                ext_id: rec_id,
+                                                detail: format!("{:?}", err),
+                                            },
+                                        );
                                     }
                                     Ok(())
                                 },
@@ -828,9 +841,7 @@ mod platform {
                         );
                     }
 
-                    if !existing.is_empty() {
-                        let _ = proxy.send_event(BrowserEvent::ExtensionsSynced { items: existing });
-                    }
+                    let _ = proxy.send_event(BrowserEvent::ExtensionsSynced { items: existing });
                     Ok(())
                 }),
             ));
