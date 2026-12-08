@@ -56,7 +56,35 @@
   .container { width: 100%; max-width: 1360px; margin: 0 auto; }
 
   .hero { display: flex; flex-direction: column; align-items: center; margin-top: 30px; margin-bottom: 22px; text-align: center; }
-  .hero-logo svg { width: 82px; height: 82px; }
+  .hero-logo {
+    position: relative; width: 96px; height: 96px;
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; border-radius: 50%; user-select: none;
+    transition: transform 0.2s ease, filter 0.2s ease;
+  }
+  .hero-logo:hover { transform: scale(1.04); filter: drop-shadow(0 0 10px rgba(16, 185, 129, 0.35)); }
+  .hero-logo svg { width: 82px; height: 82px; will-change: transform; }
+  .hero-logo .ouro-halo {
+    position: absolute; inset: 4px; border-radius: 50%; pointer-events: none; opacity: 0;
+    border: 2px solid transparent;
+    border-top-color: #5eead4; border-right-color: rgba(16, 185, 129, 0.65);
+    box-shadow: 0 0 18px rgba(16, 185, 129, 0.35), inset 0 0 12px rgba(94, 234, 212, 0.22);
+  }
+  .hero-logo.ouro-anim svg { animation: ouroSpin 1.35s cubic-bezier(0.22, 1, 0.36, 1); }
+  .hero-logo.ouro-anim .ouro-halo { animation: ouroHalo 1.35s cubic-bezier(0.22, 1, 0.36, 1); }
+  @keyframes ouroSpin {
+    0% { transform: rotate(0deg) scale(1); filter: drop-shadow(0 0 0 rgba(16,185,129,0)); }
+    16% { transform: rotate(18deg) scale(0.92); filter: drop-shadow(0 0 10px rgba(16,185,129,0.55)); }
+    56% { transform: rotate(-205deg) scale(1.13); filter: drop-shadow(0 0 22px rgba(94,234,212,0.92)); }
+    86% { transform: rotate(-348deg) scale(1.03); filter: drop-shadow(0 0 14px rgba(16,185,129,0.68)); }
+    100% { transform: rotate(-360deg) scale(1); filter: drop-shadow(0 0 0 rgba(16,185,129,0)); }
+  }
+  @keyframes ouroHalo {
+    0% { transform: scale(0.84) rotate(0deg); opacity: 0; }
+    20% { transform: scale(0.98) rotate(-45deg); opacity: 0.92; }
+    65% { transform: scale(1.24) rotate(-210deg); opacity: 0.6; }
+    100% { transform: scale(1.42) rotate(-360deg); opacity: 0; }
+  }
   .hero h1 { font-size: 28px; font-weight: 600; letter-spacing: -0.02em; margin-top: 10px; }
   .clock-digital {
     font-size: 24px; font-weight: 500; letter-spacing: 0.05em;
@@ -362,7 +390,7 @@
         <h3>Atualizações do Obstruct (GitHub Releases)</h3>
         <div class="setting-row" style="flex-wrap:wrap">
           <div style="flex:1;min-width:220px">
-            <div class="setting-name">Versão instalada: v${esc(u.current_version || '0.8.0')} ${u.is_portable ? '<span class="ext-badge">Portátil</span>' : '<span class="ext-badge">Instalado</span>'}</div>
+            <div class="setting-name">Versão instalada: v${esc(u.current_version || '0.9.1')} ${u.is_portable ? '<span class="ext-badge">Portátil</span>' : '<span class="ext-badge">Instalado</span>'}</div>
             <div class="setting-desc">${esc(u.error || u.progress_msg || 'Busca diretamente nas releases oficiais do GitHub (Gartuja/Obstruct).')}</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -383,6 +411,15 @@
   function setSettingsTab(tab) {
     SETTINGS_TAB = tab;
     if (LAST_STATE) window.__OBSTRUCT_INTERNAL__(LAST_STATE);
+  }
+
+  function playOuroAnim(el) {
+    if (!el) return;
+    el.classList.remove('ouro-anim');
+    void el.offsetWidth;
+    el.classList.add('ouro-anim');
+    clearTimeout(el._ouroT);
+    el._ouroT = setTimeout(() => el.classList.remove('ouro-anim'), 1400);
   }
 
   function sw(key, val) {
@@ -830,7 +867,6 @@
     ];
     const addOptions = allLangs.filter(l => !s.preferred_languages.includes(l));
     return `
-      ${renderUpdateCard(state)}
       <div class="card">
         <h3>Downloads</h3>
         <div class="setting-row">
@@ -1125,7 +1161,10 @@
       const engineName = { duckduckgo:'DuckDuckGo', startpage:'Startpage', brave:'Brave Search', qwant:'Qwant', google:'Google' }[s.search_engine] || 'DuckDuckGo';
       app.innerHTML = `
         <div class="hero">
-          <div class="hero-logo">${LOGO_SVG}</div>
+          <div class="hero-logo" title="Obstruct" onclick="playOuroAnim(this)">
+            <span class="ouro-halo"></span>
+            ${LOGO_SVG}
+          </div>
           <h1>Obstruct</h1>
           ${s.show_home_clock !== false ? `<div id="nt-clock" class="clock-digital">${fmtClockNow()}</div>` : ''}
           ${state.settings && state.settings.hide_ip_via_tor ? '<div class="mode-badge tor">IP Protegido via Tor • Fail-Closed</div>' : (state.is_tor ? '<div class="mode-badge tor">Janela Tor / SOCKS5 • Tráfego isolado</div>' : (state.is_private ? '<div class="mode-badge priv">Sessão Privada • Zero rastros locais</div>' : ''))}

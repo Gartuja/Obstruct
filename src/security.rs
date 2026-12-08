@@ -533,6 +533,12 @@ fn match_custom_domain(host: &str, custom: &[String]) -> Option<String> {
     None
 }
 
+fn ends_with_ignore_ascii_case(haystack: &str, suffix: &str) -> bool {
+    let hb = haystack.as_bytes();
+    let sb = suffix.as_bytes();
+    hb.len() >= sb.len() && hb[hb.len() - sb.len()..].eq_ignore_ascii_case(sb)
+}
+
 #[derive(Debug, Clone)]
 pub struct ResourceEvalConfig<'a> {
     pub shield_mode: ShieldMode,
@@ -568,28 +574,25 @@ pub fn should_block_resource(
     }
 
     // Social embed blocking (third-party only — never blocks visiting facebook.com/x.com/linkedin.com directly)
-    let top_lower = top_document_host.map(|t| t.to_ascii_lowercase());
-    let is_third_party = top_lower
-        .as_deref()
+    let is_third_party = top_document_host
         .map(|top| !is_same_site(&req_host, top))
         .unwrap_or(false);
 
     if !cfg.site_paused && is_third_party {
-        let on_meta = top_lower
-            .as_deref()
+        let on_meta = top_document_host
             .map(|t| {
-                t.ends_with("facebook.com")
-                    || t.ends_with("instagram.com")
-                    || t.ends_with("messenger.com")
+                ends_with_ignore_ascii_case(t, "facebook.com")
+                    || ends_with_ignore_ascii_case(t, "instagram.com")
+                    || ends_with_ignore_ascii_case(t, "messenger.com")
             })
             .unwrap_or(false);
-        let on_x = top_lower
-            .as_deref()
-            .map(|t| t.ends_with("twitter.com") || t.ends_with("x.com"))
+        let on_x = top_document_host
+            .map(|t| {
+                ends_with_ignore_ascii_case(t, "twitter.com") || ends_with_ignore_ascii_case(t, "x.com")
+            })
             .unwrap_or(false);
-        let on_linkedin = top_lower
-            .as_deref()
-            .map(|t| t.ends_with("linkedin.com"))
+        let on_linkedin = top_document_host
+            .map(|t| ends_with_ignore_ascii_case(t, "linkedin.com"))
             .unwrap_or(false);
 
         if !cfg.allow_fb_embeds && !on_meta {
@@ -626,7 +629,7 @@ pub fn should_block_resource(
 
     // Exact same first-party host is allowed unless matched by custom/ad rule above
     if let Some(top) = top_document_host {
-        if req_host == top.to_ascii_lowercase() {
+        if req_host.eq_ignore_ascii_case(top) {
             return None;
         }
     }
@@ -671,15 +674,34 @@ pub fn should_block_resource(
     None
 }
 
+fn registrable_pair(host: &str) -> Option<(&str, &str)> {
+    let h = host.trim_end_matches('.');
+    let dot2 = h.rfind('.')?;
+    let tld = &h[dot2 + 1..];
+    let prefix = &h[..dot2];
+    let sld = match prefix.rfind('.') {
+        Some(dot1) => &prefix[dot1 + 1..],
+        None => prefix,
+    };
+    if sld.is_empty() || tld.is_empty() {
+        None
+    } else {
+        Some((sld, tld))
+    }
+}
+
 pub fn is_same_site(a: &str, b: &str) -> bool {
-    let a = a.trim_end_matches('.').to_ascii_lowercase();
-    let b = b.trim_end_matches('.').to_ascii_lowercase();
-    if a == b {
+    let a = a.trim_end_matches('.');
+    let b = b.trim_end_matches('.');
+    if a.eq_ignore_ascii_case(b) {
         return true;
     }
-    let a_parts: Vec<&str> = a.rsplit('.').take(2).collect();
-    let b_parts: Vec<&str> = b.rsplit('.').take(2).collect();
-    a_parts.len() == 2 && a_parts == b_parts
+    match (registrable_pair(a), registrable_pair(b)) {
+        (Some((sa, ta)), Some((sb, tb))) => {
+            sa.eq_ignore_ascii_case(sb) && ta.eq_ignore_ascii_case(tb)
+        }
+        _ => false,
+    }
 }
 
 /// Unwraps common bounce/redirect tracking URLs (google.com/url, l.facebook.com/l.php, safelinks, etc.).
@@ -1274,5 +1296,7 @@ mod tests {
         assert!(should_block_resource("https://static.ads-twitter.com/uwt.js", Some("exemplo.com"), &cfg).is_some());
         assert!(should_block_resource("https://metrics.exemplo.org/analytics.js", Some("exemplo.com"), &cfg).is_some());
         assert!(should_block_resource("https://exemplo.com/app.js", Some("exemplo.com"), &cfg).is_none());
+        assert!(is_same_site("WWW.YouTube.com", "m.youtube.com."));
+        assert!(!is_same_site("rr2---sn.googlevideo.com", "www.youtube.com"));
     }
 }

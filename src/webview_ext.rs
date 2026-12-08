@@ -590,7 +590,16 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
               Object.defineProperty(this, 'status', {{ value: 200, configurable: true }});
               Object.defineProperty(this, 'readyState', {{ value: 4, configurable: true }});
               Object.defineProperty(this, 'responseText', {{ value: '{{}}', configurable: true }});
+              Object.defineProperty(this, 'response', {{ value: '{{}}', configurable: true }});
             }} catch (_) {{}}
+            const self = this;
+            setTimeout(() => {{
+              try {{
+                self.dispatchEvent(new Event('readystatechange'));
+                self.dispatchEvent(new Event('load'));
+                self.dispatchEvent(new Event('loadend'));
+              }} catch (_) {{}}
+            }}, 0);
             return;
           }}
           return origSend.apply(this, arguments);
@@ -723,8 +732,8 @@ mod platform {
         IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
         LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
         ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
-        ServerCertificateErrorDetectedEventHandler, TrySuspendCompletedHandler,
-        WebResourceRequestedEventHandler, take_pwstr, wait_with_pump,
+        ServerCertificateErrorDetectedEventHandler, SourceChangedEventHandler,
+        TrySuspendCompletedHandler, WebResourceRequestedEventHandler, take_pwstr, wait_with_pump,
     };
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::DataExchange::{
@@ -1129,7 +1138,7 @@ pub fn create_tor_environment(
     socks_addr: &str,
 ) -> Option<ICoreWebView2Environment> {
     let args = format!(
-        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeShopping,msEdgeFollowableWebsites,msEdgeCollections,msEdgeSidePane,msEdgeWorkspaces,msEdgeWallet,InterestCohort,Floc,PrivacySandboxAdsAPIs,BrowsingTopics,Fledge,AttributionReportingCrossAppWeb,ProtectedAudiences,Reporting,NetworkErrorLogging,FirstPartySets,RelatedWebsiteSets,OptimizationHints,OptimizationHintsFetching,NavigationPredictor,LoadingPredictor,MetricsReporting,HeavyAdIntervention,AutofillServerCommunication,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,HttpsUpgrades,AsyncDns,DnsOverHttps,UseDnsHttpsSvcb,EncryptedClientHello --disable-background-networking --disable-component-update --disable-domain-reliability --disable-client-side-phishing-detection --disable-breakpad --disable-sync --no-pings --disk-cache-size=8388608 --media-cache-size=4194304 --aggressive-cache-discard --num-raster-threads=1 --renderer-process-limit=2 --js-flags=--optimize-for-size --process-per-site --webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=socks5://{socks_addr} --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost\""
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeShopping,msEdgeFollowableWebsites,msEdgeCollections,msEdgeSidePane,msEdgeWorkspaces,msEdgeWallet,InterestCohort,Floc,PrivacySandboxAdsAPIs,BrowsingTopics,Fledge,AttributionReportingCrossAppWeb,ProtectedAudiences,Reporting,NetworkErrorLogging,FirstPartySets,RelatedWebsiteSets,OptimizationHints,OptimizationHintsFetching,NavigationPredictor,LoadingPredictor,MetricsReporting,HeavyAdIntervention,AutofillServerCommunication,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,HttpsUpgrades,AsyncDns,DnsOverHttps,UseDnsHttpsSvcb,EncryptedClientHello --disable-background-networking --disable-component-update --disable-domain-reliability --disable-client-side-phishing-detection --disable-breakpad --disable-sync --no-pings --disk-cache-size=67108864 --media-cache-size=33554432 --num-raster-threads=1 --renderer-process-limit=2 --js-flags=--optimize-for-size --process-per-site --webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=socks5://{socks_addr} --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost\""
     );
     let _ = std::fs::create_dir_all(tor_dir);
     let data_dir = HSTRING::from(tor_dir.as_os_str());
@@ -1270,6 +1279,27 @@ pub fn configure_tab_webview(
             }
         }
 
+        let top_host_cache: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
+        {
+            let mut token = 0i64;
+            let top_src = top_host_cache.clone();
+            let _ = icore.add_SourceChanged(
+                &SourceChangedEventHandler::create(Box::new(move |wv, _| {
+                    if let Some(w) = wv {
+                        let mut src_ptr = PWSTR::null();
+                        if w.Source(&mut src_ptr).is_ok() {
+                            let src = take_pwstr(src_ptr);
+                            if let Ok(mut g) = top_src.write() {
+                                *g = security::extract_host(&src);
+                            }
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+
         // Network-level blocker + DNT + Accept-Language + Cookie + Script blocking
         let filter_ok = if let Ok(wv22) = icore.cast::<ICoreWebView2_22>() {
             wv22.AddWebResourceRequestedFilterWithRequestSourceKinds(
@@ -1289,6 +1319,7 @@ pub fn configure_tab_webview(
             let proxy_res = proxy.clone();
             let env_res = env.clone();
             let policy_res = policy.clone();
+            let top_res = top_host_cache.clone();
             let _ = icore.add_WebResourceRequested(
                 &WebResourceRequestedEventHandler::create(Box::new(move |wv, args| {
                     let Some(args) = args else { return Ok(()) };
@@ -1300,43 +1331,55 @@ pub fn configure_tab_webview(
                         return Ok(());
                     }
                     let req_uri = take_pwstr(uri_ptr);
-                    if req_uri.starts_with("chrome-extension://")
-                        || req_uri.starts_with("extension://")
-                        || req_uri.starts_with("edge://")
-                        || req_uri.starts_with("devtools://")
+                    if !(req_uri.starts_with("https://")
+                        || req_uri.starts_with("http://")
+                        || req_uri.starts_with("wss://")
+                        || req_uri.starts_with("ws://"))
                     {
                         return Ok(());
                     }
 
-                    let top_host = wv.as_ref().and_then(|w| {
-                        let mut src_ptr = PWSTR::null();
-                        w.Source(&mut src_ptr).ok()?;
-                        let src = take_pwstr(src_ptr);
-                        security::extract_host(&src)
-                    });
+                    let mut top_host = top_res.read().ok().and_then(|g| g.clone());
+                    if top_host.is_none() {
+                        top_host = wv.as_ref().and_then(|w| {
+                            let mut src_ptr = PWSTR::null();
+                            w.Source(&mut src_ptr).ok()?;
+                            let src = take_pwstr(src_ptr);
+                            let h = security::extract_host(&src);
+                            if let Ok(mut g) = top_res.write() {
+                                *g = h.clone();
+                            }
+                            h
+                        });
+                    }
 
-                    let snap = policy_res.read().map(|g| g.clone()).unwrap_or_default();
+                    let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+                    let _ = args.ResourceContext(&mut ctx);
+
+                    let Ok(snap) = policy_res.read() else {
+                        return Ok(());
+                    };
                     let site_paused = top_host
                         .as_deref()
                         .map(|h| snap.paused_hosts.contains(h))
                         .unwrap_or(false);
 
-                    // Drop <a ping> hyperlink auditing beacons
-                    if snap.shield_mode != ShieldMode::Off && !site_paused {
-                        let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
-                        if args.ResourceContext(&mut ctx).is_ok()
-                            && ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING
-                        {
-                            if let Ok(resp) = env_res.CreateWebResourceResponse(
-                                None,
-                                204,
-                                w!("Blocked Ping by Obstruct"),
-                                w!("Content-Type: text/plain"),
-                            ) {
-                                let _ = args.SetResponse(&resp);
-                            }
-                            return Ok(());
+                    // Drop <a ping> and CSP violation telemetry reports
+                    if snap.shield_mode != ShieldMode::Off
+                        && !site_paused
+                        && (ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING
+                            || ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_CSP_VIOLATION_REPORT)
+                    {
+                        drop(snap);
+                        if let Ok(resp) = env_res.CreateWebResourceResponse(
+                            None,
+                            204,
+                            w!("Blocked by Obstruct"),
+                            w!("Content-Type: text/plain"),
+                        ) {
+                            let _ = args.SetResponse(&resp);
                         }
+                        return Ok(());
                     }
 
                     let site_block_scripts = snap.block_scripts
@@ -1346,27 +1389,26 @@ pub fn configure_tab_webview(
                             .unwrap_or(false);
 
                     // Script blocking when active
-                    if site_block_scripts && !site_paused {
-                        let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
-                        if args.ResourceContext(&mut ctx).is_ok()
-                            && ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT
-                        {
-                            if let Ok(resp) = env_res.CreateWebResourceResponse(
-                                None,
-                                403,
-                                w!("Script Blocked by Obstruct"),
-                                w!("Content-Type: application/javascript"),
-                            ) {
-                                let _ = args.SetResponse(&resp);
-                            }
-                            let host_lbl = security::extract_host(&req_uri)
-                                .unwrap_or_else(|| "script".into());
-                            let _ = proxy_res.send_event(BrowserEvent::ResourceBlocked {
-                                tab_id,
-                                domain: format!("{host_lbl} (script)"),
-                            });
-                            return Ok(());
+                    if site_block_scripts
+                        && !site_paused
+                        && ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT
+                    {
+                        drop(snap);
+                        if let Ok(resp) = env_res.CreateWebResourceResponse(
+                            None,
+                            403,
+                            w!("Script Blocked by Obstruct"),
+                            w!("Content-Type: application/javascript"),
+                        ) {
+                            let _ = args.SetResponse(&resp);
                         }
+                        let host_lbl = security::extract_host(&req_uri)
+                            .unwrap_or_else(|| "script".into());
+                        let _ = proxy_res.send_event(BrowserEvent::ResourceBlocked {
+                            tab_id,
+                            domain: format!("{host_lbl} (script)"),
+                        });
+                        return Ok(());
                     }
 
                     let eval_cfg = ResourceEvalConfig {
@@ -1384,6 +1426,7 @@ pub fn configure_tab_webview(
                     if let Some(blocked_domain) =
                         security::should_block_resource(&req_uri, top_host.as_deref(), &eval_cfg)
                     {
+                        drop(snap);
                         let resp_res = if security::is_youtube_silent_ad_endpoint(&req_uri) {
                             let stream = SHCreateMemStream(Some(b"{}"));
                             env_res.CreateWebResourceResponse(
@@ -1410,48 +1453,81 @@ pub fn configure_tab_webview(
                         return Ok(());
                     }
 
-                    // Apply DNT, Accept-Language, Header Sanitization, Referrer & Cookie stripping
-                    if let Ok(headers) = req.Headers() {
-                        if snap.send_dnt {
-                            let _ = headers.SetHeader(w!("DNT"), w!("1"));
-                            let _ = headers.SetHeader(w!("Sec-GPC"), w!("1"));
-                        }
-                        let accept_lang = HSTRING::from(format_accept_language(&snap));
-                        let _ = headers.SetHeader(w!("Accept-Language"), &accept_lang);
+                    let send_dnt = snap.send_dnt;
+                    let strict_referrer = snap.strict_referrer;
+                    let cookie_policy = snap.cookie_policy;
+                    let is_media_or_static = matches!(
+                        ctx,
+                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA
+                            | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE
+                            | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT
+                            | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET
+                            | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_TEXT_TRACK
+                    );
+                    let accept_lang_opt = if !is_media_or_static {
+                        Some(format_accept_language(&snap))
+                    } else {
+                        None
+                    };
+                    drop(snap);
 
-                        for hdr in [
-                            w!("X-Forwarded-For"),
-                            w!("Forwarded"),
-                            w!("X-Real-IP"),
-                            w!("Client-IP"),
-                            w!("X-Client-IP"),
-                            w!("True-Client-IP"),
-                            w!("Via"),
-                            w!("X-Client-Data"),
-                            w!("Save-Data"),
-                            w!("Sec-CH-UA-Full-Version"),
-                            w!("Sec-CH-UA-Full-Version-List"),
-                            w!("Sec-CH-UA-Platform-Version"),
-                            w!("Sec-CH-UA-Model"),
-                            w!("Sec-CH-UA-Arch"),
-                            w!("Sec-CH-UA-Bitness"),
-                        ] {
-                            let _ = headers.RemoveHeader(hdr);
+                    let strip_cookie_all = !site_paused && cookie_policy == CookiePolicy::BlockAll;
+                    let need_third_party_check = !site_paused
+                        && (strict_referrer || cookie_policy == CookiePolicy::BlockThirdParty);
+                    let is_third = if need_third_party_check {
+                        let req_host = security::extract_host(&req_uri);
+                        match (req_host.as_deref(), top_host.as_deref()) {
+                            (Some(rh), Some(th)) => !security::is_same_site(rh, th),
+                            _ => false,
                         }
+                    } else {
+                        false
+                    };
+                    let strip_ref = !site_paused && strict_referrer && is_third;
+                    let strip_cookie =
+                        strip_cookie_all || (!site_paused && cookie_policy == CookiePolicy::BlockThirdParty && is_third);
 
-                        if !site_paused {
-                            let req_host = security::extract_host(&req_uri);
-                            let is_third = match (req_host.as_deref(), top_host.as_deref()) {
-                                (Some(rh), Some(th)) => !security::is_same_site(rh, th),
-                                _ => false,
-                            };
-                            if snap.strict_referrer && is_third {
+                    if !is_media_or_static || strip_ref || strip_cookie {
+                        if let Ok(headers) = req.Headers() {
+                            if !is_media_or_static {
+                                if send_dnt {
+                                    let _ = headers.SetHeader(w!("DNT"), w!("1"));
+                                    let _ = headers.SetHeader(w!("Sec-GPC"), w!("1"));
+                                }
+                                if let Some(lang) = accept_lang_opt {
+                                    let accept_lang = HSTRING::from(lang);
+                                    let _ = headers.SetHeader(w!("Accept-Language"), &accept_lang);
+                                }
+                                for hdr in [
+                                    w!("X-Client-Data"),
+                                    w!("Save-Data"),
+                                    w!("Sec-CH-UA-Full-Version"),
+                                    w!("Sec-CH-UA-Full-Version-List"),
+                                    w!("Sec-CH-UA-Platform-Version"),
+                                    w!("Sec-CH-UA-Model"),
+                                    w!("Sec-CH-UA-Arch"),
+                                    w!("Sec-CH-UA-Bitness"),
+                                ] {
+                                    let _ = headers.RemoveHeader(hdr);
+                                }
+                                if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+                                    for hdr in [
+                                        w!("X-Forwarded-For"),
+                                        w!("Forwarded"),
+                                        w!("X-Real-IP"),
+                                        w!("Client-IP"),
+                                        w!("X-Client-IP"),
+                                        w!("True-Client-IP"),
+                                        w!("Via"),
+                                    ] {
+                                        let _ = headers.RemoveHeader(hdr);
+                                    }
+                                }
+                            }
+                            if strip_ref {
                                 let _ = headers.RemoveHeader(w!("Referer"));
                             }
-                            if snap.cookie_policy == CookiePolicy::BlockAll
-                                || (snap.cookie_policy == CookiePolicy::BlockThirdParty
-                                    && is_third)
-                            {
+                            if strip_cookie {
                                 let _ = headers.RemoveHeader(w!("Cookie"));
                             }
                         }
@@ -1512,10 +1588,11 @@ pub fn configure_tab_webview(
             );
         }
 
-        // HistoryChanged keeps SPA URLs & navigation buttons synced
+        // HistoryChanged keeps SPA URLs, top_host cache & navigation buttons synced
         {
             let mut token = 0i64;
             let proxy_hist = proxy.clone();
+            let top_hist = top_host_cache;
             let _ = icore.add_HistoryChanged(
                 &HistoryChangedEventHandler::create(Box::new(move |wv, _| {
                     let Some(wv) = wv else { return Ok(()) };
@@ -1525,6 +1602,9 @@ pub fn configure_tab_webview(
                     } else {
                         String::new()
                     };
+                    if let Ok(mut g) = top_hist.write() {
+                        *g = security::extract_host(&url);
+                    }
                     let mut can_back = BOOL::default();
                     let mut can_forward = BOOL::default();
                     let _ = wv.CanGoBack(&mut can_back);

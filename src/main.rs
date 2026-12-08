@@ -662,9 +662,9 @@ impl BrowserApp {
             PopoverKind::Omnibox => {
                 let (omni_l, omni_w) = self.omni_popup_rect;
                 let logical_h = (42 + (self.omni_popup_items.len().min(6) as u32) * 34).clamp(76, 250);
-                let w = self.scaled_px(omni_w.clamp(240, 760)).min(win_w - 24);
+                let x = self.scaled_px(omni_l.max(0) as u32).clamp(0, (win_w - 240).max(0));
+                let w = self.scaled_px(omni_w.max(240)).min((win_w - x).max(240));
                 let h = self.scaled_px(logical_h).min(win_h - 96);
-                let x = self.scaled_px(omni_l.max(8) as u32).clamp(8, (win_w - w - 8).max(8));
                 let y = self.scaled_px(82);
                 (x, y, w, h)
             }
@@ -1527,7 +1527,16 @@ impl BrowserApp {
                     }
                 }
             }
-            memory::trim_tree_working_sets();
+            let any_playing_audio = self.tabs.iter().any(|t| {
+                !t.url.starts_with("obstruct://")
+                    && (t.is_playing_audio
+                        || t.webview
+                            .as_ref()
+                            .is_some_and(webview_ext::is_webview_playing_audio))
+            });
+            if !any_playing_audio {
+                memory::trim_tree_working_sets();
+            }
         }
         if let Some(pv) = &self.popover_webview {
             webview_ext::bring_webview_to_front(pv);
@@ -2589,7 +2598,16 @@ impl BrowserApp {
 
     fn handle_tick(&mut self) {
         self.tick_count = self.tick_count.wrapping_add(1);
-        if self.tick_count % 3 == 0 {
+        let any_playing_audio = self.tabs.iter().any(|t| {
+            !t.url.starts_with("obstruct://")
+                && (t.is_playing_audio
+                    || t.webview
+                        .as_ref()
+                        .is_some_and(webview_ext::is_webview_playing_audio))
+        });
+        if (self.is_minimized && self.tick_count % 3 == 0)
+            || (!any_playing_audio && self.tick_count % 12 == 0)
+        {
             memory::trim_tree_working_sets();
         }
         if !self.is_minimized {
@@ -4616,7 +4634,7 @@ fn main() -> wry::Result<()> {
             WryTheme::Light
         };
         let mut browser_args = format!(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeShopping,msEdgeFollowableWebsites,msEdgeCollections,msEdgeSidePane,msEdgeWorkspaces,msEdgeWallet,msEdgeAutofillEnableSaveCard,msEdgeMiniMenu,msEdgeReadingView,InterestCohort,Floc,PrivacySandboxAdsAPIs,BrowsingTopics,Fledge,AttributionReportingCrossAppWeb,ProtectedAudiences,Reporting,NetworkErrorLogging,FirstPartySets,RelatedWebsiteSets,OptimizationHints,OptimizationHintsFetching,NavigationPredictor,SpeculativeServiceWorkerStartOnQueryInput,LoadingPredictor,NetworkTimeServiceQuerying,MediaRouter,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,HeavyAdIntervention,AutofillServerCommunication,MetricsReporting,TranslateUI --enable-features=QuickIntensiveWakeUpThrottlingAfterLoading,UseEcoQoSForBackgroundProcess --disk-cache-size=8388608 --media-cache-size=4194304 --aggressive-cache-discard --num-raster-threads=1 --disable-background-networking --disable-component-update --disable-client-side-phishing-detection --disable-sync --disable-breakpad --disable-domain-reliability --no-pings --renderer-process-limit=2 --js-flags=--optimize-for-size --webrtc-ip-handling-policy={} --process-per-site",
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeShopping,msEdgeFollowableWebsites,msEdgeCollections,msEdgeSidePane,msEdgeWorkspaces,msEdgeWallet,msEdgeAutofillEnableSaveCard,msEdgeMiniMenu,msEdgeReadingView,InterestCohort,Floc,PrivacySandboxAdsAPIs,BrowsingTopics,Fledge,AttributionReportingCrossAppWeb,ProtectedAudiences,Reporting,NetworkErrorLogging,FirstPartySets,RelatedWebsiteSets,OptimizationHints,OptimizationHintsFetching,NavigationPredictor,SpeculativeServiceWorkerStartOnQueryInput,LoadingPredictor,NetworkTimeServiceQuerying,MediaRouter,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,HeavyAdIntervention,AutofillServerCommunication,MetricsReporting,TranslateUI --enable-features=QuickIntensiveWakeUpThrottlingAfterLoading --disk-cache-size=67108864 --media-cache-size=33554432 --num-raster-threads=1 --disable-background-networking --disable-component-update --disable-client-side-phishing-detection --disable-sync --disable-breakpad --disable-domain-reliability --no-pings --renderer-process-limit=2 --js-flags=--optimize-for-size --webrtc-ip-handling-policy={} --process-per-site",
             store.settings.webrtc_policy.flag_value()
         );
         if !store.settings.speech_recognition_local {

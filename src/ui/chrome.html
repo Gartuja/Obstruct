@@ -428,7 +428,7 @@
     const wrap = document.querySelector('.omnibox-wrap');
     const r = wrap ? wrap.getBoundingClientRect() : { left: 120, width: 420 };
     const h = OMNI_ITEMS.length * 34 + 34;
-    const left = Math.max(8, Math.round(r.left));
+    const left = Math.max(0, Math.round(r.left));
     const width = Math.max(240, Math.round(r.width));
     const sig = `${h}|${OMNI_SEL}|${left}|${width}|${OMNI_ITEMS.join('\x01')}`;
     if (sig !== LAST_OMNI_SIG) {
@@ -495,6 +495,7 @@
     }, 140);
   });
   window.focusOmnibox = function() { omnibox.focus(); omnibox.select(); };
+  window.addEventListener('resize', () => { if (OMNI_FOCUSED) syncOmniOverlay(); });
 
   const tabRow = document.getElementById('tab-row');
   tabRow.addEventListener('mousedown', (e) => {
