@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Obstruct Popover</title>
+<style>
+  :root {
+    --bg-card: #151e29;
+    --bg-hover: rgba(255, 255, 255, 0.07);
+    --bg-pill: rgba(255, 255, 255, 0.06);
+    --text-main: #e6edf3;
+    --text-muted: #8b9bb0;
+    --border: rgba(255, 255, 255, 0.12);
+    --accent: #10b981;
+    --accent-soft: rgba(16, 185, 129, 0.14);
+    --accent-text: #5eead4;
+    --danger: #ef4444;
+    --danger-soft: rgba(239, 68, 68, 0.16);
+  }
+  html[data-theme="light"] {
+    --bg-card: #ffffff;
+    --bg-hover: rgba(15, 23, 42, 0.06);
+    --bg-pill: rgba(15, 23, 42, 0.06);
+    --text-main: #0f172a;
+    --text-muted: #475569;
+    --border: rgba(15, 23, 42, 0.14);
+    --accent: #059669;
+    --accent-soft: rgba(5, 150, 105, 0.12);
+    --accent-text: #047857;
+    --danger: #dc2626;
+    --danger-soft: rgba(220, 38, 38, 0.12);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg-card); color: var(--text-main);
+    font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+  }
+  button {
+    font-family: inherit; color: inherit; background: none; border: none; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+  .card {
+    width: 100%; height: 100%; display: flex; flex-direction: column;
+    background: var(--bg-card); border: 1px solid var(--border);
+  }
+  .pop-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 11px 14px 10px; border-bottom: 1px solid var(--border); flex-shrink: 0;
+  }
+  .pop-head h3 { font-size: 13.5px; font-weight: 600; color: var(--text-main); }
+  .pop-close {
+    width: 24px; height: 24px; border-radius: 999px; color: var(--accent-text);
+    border: 1.5px solid rgba(94, 234, 212, 0.55);
+  }
+  .pop-close:hover { background: var(--accent-soft); }
+  .pop-close svg { width: 12px; height: 12px; }
+  .pop-list { flex: 1; overflow-y: auto; padding: 6px 8px; }
+  .pop-item {
+    display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 8px; cursor: pointer;
+  }
+  .pop-item:hover, .pop-item.sel { background: var(--bg-hover); }
+  .pop-ico { width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .pop-ico img { width: 20px; height: 20px; border-radius: 4px; object-fit: contain; }
+  .pop-meta { flex: 1; min-width: 0; }
+  .pop-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pop-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pop-acts { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+  .act-btn { width: 24px; height: 24px; border-radius: 6px; color: var(--text-muted); }
+  .act-btn:hover { background: var(--bg-pill); color: var(--text-main); }
+  .act-btn.del:hover { background: var(--danger-soft); color: var(--danger); }
+  .act-btn svg { width: 13px; height: 13px; }
+  .pop-foot {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 14px; border-top: 1px solid var(--border); font-size: 12.5px; font-weight: 500;
+    cursor: pointer; flex-shrink: 0;
+  }
+  .pop-foot:hover { background: var(--bg-hover); }
+  .pop-foot svg { width: 14px; height: 14px; color: var(--text-muted); }
+  .omni-head {
+    padding: 6px 12px; font-size: 11px; font-weight: 600; color: var(--text-muted);
+    border-bottom: 1px solid var(--border); flex-shrink: 0;
+  }
+  .omni-item {
+    height: 34px; padding: 0 8px 0 12px; display: flex; align-items: center; gap: 9px;
+    cursor: pointer; font-size: 12.5px; color: var(--text-main);
+  }
+  .omni-item:hover, .omni-item.sel { background: var(--bg-hover); }
+  .omni-item svg { width: 14px; height: 14px; color: var(--text-muted); flex-shrink: 0; }
+  .omni-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sw-mini {
+    width: 28px; height: 16px; border-radius: 999px; background: rgba(128,128,128,0.35);
+    position: relative; flex-shrink: 0;
+  }
+  .sw-mini::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px;
+    border-radius: 50%; background: #fff; transition: transform 0.14s ease;
+  }
+  .sw-mini.on { background: var(--accent); }
+  .sw-mini.on::after { transform: translateX(12px); }
+</style>
+</head>
+<body>
+<div id="root" class="card"></div>
+<script>
+  function send(obj) { if (window.ipc) window.ipc.postMessage(JSON.stringify(obj)); }
+  function esc(s) {
+    return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+  function fmtBytes(bytes) {
+    if (!bytes || bytes <= 0) return '';
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1048576) return Math.round(bytes / 1024) + ' KB';
+    return (bytes / 1048576).toFixed(1) + ' MB';
+  }
+  function fmtRelTime(epochSecs) {
+    if (!epochSecs) return '';
+    const diff = Math.max(0, Math.floor(Date.now() / 1000) - epochSecs);
+    if (diff < 60) return 'agora mesmo';
+    if (diff < 3600) return Math.floor(diff / 60) + ' min atrás';
+    if (diff < 86400) return Math.floor(diff / 3600) + ' h atrás';
+    return Math.floor(diff / 86400) + ' d atrás';
+  }
+  function fileIconSvg(name) {
+    const low = String(name || '').toLowerCase();
+    if (/\.(zip|rar|7z|tar|gz|xz)$/.test(low)) {
+      return '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M3 7a2 2 0 0 1 2-2h4.6l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" fill="#f5c451"/><rect x="10" y="9" width="3.5" height="8" rx="0.8" fill="#6b7280"/></svg>';
+    }
+    return '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="var(--accent-text)" stroke-width="1.8"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
+  }
+
+  let STATE = null;
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') send({ cmd: 'close_popovers' });
+  });
+
+  window.__OBSTRUCT_POPOVER__ = function(state) {
+    STATE = state;
+    document.documentElement.setAttribute('data-theme', state.theme || 'dark');
+    const root = document.getElementById('root');
+    if (!root) return;
+
+    if (state.kind === 'downloads') {
+      const items = (state.downloads || []).slice(0, 6);
+      const rows = items.length === 0
+        ? '<div style="padding:18px 12px;text-align:center;color:var(--text-muted);font-size:12.5px">Nenhum download recente.</div>'
+        : items.map((d, i) => {
+            let sub = d.status || '';
+            if (d.status === 'Concluído') {
+              sub = [fmtBytes(d.bytes), fmtRelTime(d.epoch_secs)].filter(Boolean).join(' • ') || 'Concluído';
+            }
+            const canReveal = !!d.path && d.status !== 'Excluído';
+            return `
+              <div class="pop-item" onclick="if(${i} < STATE.downloads.length){ const it=STATE.downloads[${i}]; if(it.path && it.status!=='Excluído') send({cmd:'open_download', path:it.path}); }">
+                <div class="pop-ico">${fileIconSvg(d.filename)}</div>
+                <div class="pop-meta">
+                  <div class="pop-name">${esc(d.filename)}</div>
+                  <div class="pop-sub">${esc(sub)}</div>
+                </div>
+                <div class="pop-acts">
+                  ${canReveal ? `<button class="act-btn" title="Mostrar na pasta" onclick="event.stopPropagation(); send({cmd:'reveal_download', path:STATE.downloads[${i}].path})"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg></button>` : ''}
+                  <button class="act-btn del" title="Remover" onclick="event.stopPropagation(); send({cmd:'remove_download', id:STATE.downloads[${i}].id})"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+                </div>
+              </div>`;
+          }).join('');
+
+      root.innerHTML = `
+        <div class="pop-head">
+          <h3>Histórico de downloads recentes</h3>
+          <button class="pop-close" title="Fechar" onclick="send({cmd:'close_popovers'})">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+        <div class="pop-list">${rows}</div>
+        <div class="pop-foot" onclick="send({cmd:'open_internal', page:'obstruct://downloads'})">
+          <span>Histórico completo de downloads</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/></svg>
+        </div>`;
+    } else if (state.kind === 'omnibox') {
+      const items = state.omni_items || [];
+      const sel = typeof state.omni_sel === 'number' ? state.omni_sel : -1;
+      root.innerHTML = `
+        <div class="omni-head">Últimas pesquisas</div>
+        <div class="pop-list" style="padding:2px 0">
+          ${items.map((q, idx) => `
+            <div class="omni-item ${sel === idx ? 'sel' : ''}" onmousedown="event.preventDefault(); send({cmd:'pick_search_query', query:STATE.omni_items[${idx}]})">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+              <span class="omni-text">${esc(q)}</span>
+              <button class="act-btn del" title="Remover pesquisa" onmousedown="event.preventDefault(); event.stopPropagation(); send({cmd:'remove_search_query', query:STATE.omni_items[${idx}]})">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6L6 18"/></svg>
+              </button>
+            </div>`).join('')}
+        </div>`;
+    } else if (state.kind === 'extensions') {
+      const exts = state.extensions || [];
+      const rows = exts.length === 0
+        ? '<div style="padding:18px 12px;text-align:center;color:var(--text-muted);font-size:12.5px">Nenhuma extensão instalada. Instale da Chrome Web Store.</div>'
+        : exts.map((ex, i) => `
+            <div class="pop-item" onclick="${ex.popup_path && ex.enabled ? `send({cmd:'open_extension_popup', id:STATE.extensions[${i}].id})` : `send({cmd:'open_internal', page:'obstruct://extensions'})`}">
+              <div class="pop-ico">
+                ${ex.icon_path
+                  ? `<img src="obstruct://shell/ext-icon?id=${encodeURIComponent(ex.id)}" onerror="this.style.display='none'" alt="" />`
+                  : `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="var(--accent-text)" stroke-width="1.9"><path d="M19 11V9a2 2 0 0 0-2-2h-2V5a2 2 0 1 0-4 0v2H9a2 2 0 0 0-2 2v2H5a2 2 0 1 0 0 4h2v2a2 2 0 0 0 2 2h2v-2a2 2 0 1 1 4 0v2h2a2 2 0 0 0 2-2v-2h2a2 2 0 1 0 0-4h-2z"/></svg>`}
+              </div>
+              <div class="pop-meta">
+                <div class="pop-name">${esc(ex.name)}</div>
+                <div class="pop-sub">${ex.enabled ? (ex.popup_path ? 'Clique para abrir popup' : 'Ativa v' + esc(ex.version)) : 'Desativada'}</div>
+              </div>
+              <div class="pop-acts">
+                ${ex.options_path && ex.enabled ? `<button class="act-btn" title="Opções" onclick="event.stopPropagation(); send({cmd:'open_extension_options', id:STATE.extensions[${i}].id})"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg></button>` : ''}
+                <button class="sw-mini ${ex.enabled ? 'on' : ''}" title="${ex.enabled ? 'Desativar' : 'Ativar'}" onclick="event.stopPropagation(); send({cmd:'toggle_extension', id:STATE.extensions[${i}].id})"></button>
+              </div>
+            </div>`).join('');
+
+      root.innerHTML = `
+        <div class="pop-head">
+          <h3>Extensões (${exts.filter(x => x.enabled).length})</h3>
+          <button class="pop-close" title="Fechar" onclick="send({cmd:'close_popovers'})">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+        <div class="pop-list">${rows}</div>
+        <div class="pop-foot" onclick="send({cmd:'open_internal', page:'obstruct://extensions'})">
+          <span>Gerenciar extensões &amp; Web Store</span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/></svg>
+        </div>`;
+    }
+  };
+</script>
+</body>
+</html>

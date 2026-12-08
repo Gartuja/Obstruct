@@ -293,6 +293,32 @@
   .dl-icon-btn:disabled { opacity: 0.35; cursor: default; }
   .dl-icon-btn.del:hover { background: var(--danger-soft); color: var(--danger); }
   .dl-icon-btn svg { width: 16px; height: 16px; }
+
+  /* Extensions Page */
+  .ext-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; margin-top: 12px; }
+  .ext-card {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 15px 16px; display: flex; flex-direction: column; justify-content: space-between; gap: 12px;
+  }
+  .ext-top { display: flex; align-items: flex-start; gap: 12px; }
+  .ext-ico {
+    width: 40px; height: 40px; border-radius: 10px; background: var(--bg-card-2);
+    border: 1px solid var(--border); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  }
+  .ext-ico img { width: 28px; height: 28px; border-radius: 6px; object-fit: contain; }
+  .ext-title { font-size: 14.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .ext-ver { font-size: 11px; color: var(--muted); font-weight: 500; }
+  .ext-badge {
+    font-size: 10.5px; padding: 1px 6px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent-text); font-weight: 600;
+  }
+  .ext-desc { font-size: 12.5px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
+  .ext-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .ext-chip { font-size: 11px; padding: 2px 7px; border-radius: 6px; background: var(--bg-card-2); border: 1px solid var(--border); color: var(--muted); }
+  .ext-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding-top: 10px; border-top: 1px solid var(--border); flex-wrap: wrap;
+  }
 </style>
 </head>
 <body>
@@ -313,6 +339,7 @@
   let HIST_RENDERED = [];
   let DL_QUERY = '';
   let DL_RENDERED = [];
+  let EXT_STORE_INPUT = '';
 
   const ICO_PRIVACY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3z"/></svg>';
   const ICO_SHIELD = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 20V10"/></svg>';
@@ -345,6 +372,7 @@
       ['obstruct://bookmarks', 'Favoritos'],
       ['obstruct://downloads', 'Downloads'],
       ['obstruct://history', 'Histórico'],
+      ['obstruct://extensions', 'Extensões'],
       ['obstruct://speedtest', 'Teste de Velocidade'],
       ['obstruct://settings', 'Configurações']
     ];
@@ -562,6 +590,10 @@
           <div class="setting-row">
             <div><div class="setting-name">Usar serviços push em segundo plano</div><div class="setting-desc">Mantém notificações push em segundo plano desativadas para evitar conexões ociosas.</div></div>
             ${sw('google_push_services', s.google_push_services)}
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-name">Permitir extensões em abas anônimas</div><div class="setting-desc">Desativado por padrão para preservar privacidade e reduzir uso de memória em janelas anônimas.</div></div>
+            ${sw('extensions_allow_incognito', s.extensions_allow_incognito)}
           </div>
           <div class="setting-row">
             <div><div class="setting-name">Bloquear pop-ups e permissões invasivas</div><div class="setting-desc">Bloqueia câmera, microfone, localização e pop-ups automáticos sem sua aprovação.</div></div>
@@ -842,6 +874,12 @@
     const el = document.getElementById('nt-clock');
     if (el) el.textContent = fmtClockNow();
   }, 1000);
+
+  document.addEventListener('pointerdown', () => {
+    if (LAST_STATE && LAST_STATE.has_open_popover) {
+      send({ cmd: 'close_popovers' });
+    }
+  });
 
   document.addEventListener('click', (e) => {
     if (HIST_MENU_KEY && !e.target.closest('.row-menu') && !e.target.closest('.dots-btn')) {
@@ -1324,6 +1362,66 @@
           </div>
         </div>
       `;
+    } else if (page === 'obstruct://extensions') {
+      const exts = state.extensions || [];
+      app.innerHTML = `
+        ${navHeader(page, 'Extensões')}
+        <div class="card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px">
+            <div>
+              <h3 style="margin-bottom:3px">Instalar da Chrome Web Store ou Pacote Local</h3>
+              <div style="font-size:12.5px;color:var(--muted)">Cole o link ou ID de qualquer extensão da Chrome Web Store, ou navegue na loja e clique em <strong>Adicionar ao Obstruct</strong>.</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="btn primary" onclick="send({cmd:'navigate_active', input:'https://chromewebstore.google.com/'})">Abrir Chrome Web Store</button>
+              <button class="btn" onclick="send({cmd:'pick_extension_folder'})">+ Carregar sem compactação</button>
+              <button class="btn" onclick="send({cmd:'pick_extension_package'})">+ Instalar .crx / .zip</button>
+            </div>
+          </div>
+          <form style="display:flex;gap:8px;flex-wrap:wrap" onsubmit="event.preventDefault(); const v=EXT_STORE_INPUT.trim(); if(v) send({cmd:'install_extension_input', input:v});">
+            <input id="ext-store-input" class="inp" style="flex:1;min-width:260px" value="${esc(EXT_STORE_INPUT)}" oninput="EXT_STORE_INPUT=this.value" placeholder="https://chromewebstore.google.com/detail/... ou ID de 32 caracteres" />
+            <button type="submit" class="btn primary" ${state.ext_install_busy ? 'disabled' : ''}>${state.ext_install_busy ? 'Instalando...' : 'Instalar da Web Store'}</button>
+          </form>
+          ${state.ext_install_msg ? `<div style="margin-top:10px;font-size:12.5px;color:var(--accent-text)">${esc(state.ext_install_msg)}</div>` : ''}
+          ${!state.native_extensions_supported ? `<div style="margin-top:10px;font-size:12px;color:var(--warn)">Linux (WebKit2GTK): scripts de conteúdo e estilos das extensões são injetados nas abas; o runtime completo de service workers Web Store é nativo no Windows (WebView2).</div>` : ''}
+        </div>
+
+        <div class="ext-grid">
+          ${exts.length === 0
+            ? '<div class="card" style="grid-column:1/-1;text-align:center;color:var(--muted);padding:34px 16px">Nenhuma extensão instalada ainda. Clique em <strong>Abrir Chrome Web Store</strong> para adicionar extensões mantendo o Obstruct leve.</div>'
+            : exts.map(ex => `
+              <div class="ext-card">
+                <div>
+                  <div class="ext-top">
+                    <div class="ext-ico">
+                      ${ex.icon_path
+                        ? `<img src="obstruct://shell/ext-icon?id=${encodeURIComponent(ex.id)}" onerror="this.style.display='none'" alt="" />`
+                        : `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="var(--accent-text)" stroke-width="1.8"><path d="M19 11V9a2 2 0 0 0-2-2h-2V5a2 2 0 1 0-4 0v2H9a2 2 0 0 0-2 2v2H5a2 2 0 1 0 0 4h2v2a2 2 0 0 0 2 2h2v-2a2 2 0 1 1 4 0v2h2a2 2 0 0 0 2-2v-2h2a2 2 0 1 0 0-4h-2z"/></svg>`}
+                    </div>
+                    <div style="flex:1;min-width:0">
+                      <div class="ext-title">
+                        <span>${esc(ex.name)}</span>
+                        <span class="ext-ver">v${esc(ex.version)}</span>
+                        <span class="ext-badge">MV${ex.manifest_version || 3}</span>
+                      </div>
+                      <div class="ext-desc">${esc(ex.description || 'Extensão instalada no Obstruct.')}</div>
+                    </div>
+                    <div class="switch ${ex.enabled ? 'on' : ''}" title="${ex.enabled ? 'Desativar' : 'Ativar'}" onclick="send({cmd:'toggle_extension', id:'${esc(ex.id)}'})"></div>
+                  </div>
+                  ${ex.permissions_summary && ex.permissions_summary.length ? `<div class="ext-chips" style="margin-top:10px">${ex.permissions_summary.map(p => `<span class="ext-chip">${esc(p)}</span>`).join('')}</div>` : ''}
+                </div>
+                <div class="ext-foot">
+                  <div style="display:flex;gap:6px;flex-wrap:wrap">
+                    ${ex.popup_path && ex.enabled ? `<button class="btn" onclick="send({cmd:'open_extension_popup', id:'${esc(ex.id)}'})">Popup</button>` : ''}
+                    ${ex.options_path && ex.enabled ? `<button class="btn" onclick="send({cmd:'open_extension_options', id:'${esc(ex.id)}'})">Opções</button>` : ''}
+                    <button class="btn" onclick="send({cmd:'toggle_extension_incognito', id:'${esc(ex.id)}'})">${ex.allow_incognito ? 'Anônima: Sim' : 'Anônima: Não'}</button>
+                  </div>
+                  <button class="btn danger" onclick="send({cmd:'remove_extension', id:'${esc(ex.id)}'})">Remover</button>
+                </div>
+              </div>
+            `).join('')}
+        </div>
+      `;
     } else if (page === 'obstruct://blocked' && state.blocked_page) {
       const bp = state.blocked_page;
       const tInst = state.tor_install || {};
@@ -1347,7 +1445,7 @@
     }
 
     if (page === 'obstruct://newtab') renderNtDropdown();
-    if (activeId && ['nt-q', 'hist-search', 'dl-search'].includes(activeId)) {
+    if (activeId && ['nt-q', 'hist-search', 'dl-search', 'ext-store-input'].includes(activeId)) {
       const restored = document.getElementById(activeId);
       if (restored) {
         restored.focus();

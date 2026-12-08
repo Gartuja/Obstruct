@@ -181,6 +181,21 @@ pub enum BrowserEvent {
     ChromeLoaded,
     InternalLoaded,
     PanelLoaded,
+    PopoverLoaded,
+    ContentFocused,
+    ExtensionInstallFinished {
+        ext_id: String,
+        result: Result<crate::state::ExtensionRecord, String>,
+    },
+    ExtensionsSynced {
+        items: Vec<(String, String, bool)>,
+    },
+    ExtensionFolderPicked(Option<std::path::PathBuf>),
+    ExtensionPackagePicked(Option<std::path::PathBuf>),
+    WebstoreInstallRequested {
+        tab_id: u64,
+        ext_id: String,
+    },
     Tick,
 }
 
@@ -214,6 +229,9 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
     format!(
         r#"(function() {{
   try {{
+    const proto = (location.protocol || '').toLowerCase();
+    if (proto === 'chrome-extension:' || proto === 'extension:') return;
+
     const FLAGS = {{
       antiFp: {anti_fp},
       langFp: {lang_fp},
@@ -543,6 +561,73 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
       document.addEventListener('durationchange', handleYtFallbackAd, true);
       document.addEventListener('playing', handleYtFallbackAd, true);
     }}
+
+    // Chrome Web Store bridge: lets users install extensions directly into Obstruct
+    const curHost = (location.hostname || '').toLowerCase();
+    if (
+      curHost === 'chromewebstore.google.com' ||
+      (curHost === 'chrome.google.com' && location.pathname.startsWith('/webstore'))
+    ) {{
+      const extractId = () => {{
+        const m = location.pathname.match(/\/detail\/[^/]+\/([a-p]{{32}})/i)
+          || location.pathname.match(/\/([a-p]{{32}})(?:[/?#]|$)/i);
+        return m ? m[1].toLowerCase() : null;
+      }};
+      const triggerInstall = (id) => {{
+        if (!id) return;
+        location.href = 'https://obstruct.install/' + id;
+      }};
+      let lastId = '';
+      const syncCwsButton = () => {{
+        const id = extractId();
+        let pill = document.getElementById('obstruct-cws-pill');
+        if (!id) {{
+          if (pill) pill.remove();
+          lastId = '';
+          return;
+        }}
+        if (id === lastId && pill) return;
+        lastId = id;
+        if (!pill) {{
+          pill = document.createElement('button');
+          pill.id = 'obstruct-cws-pill';
+          pill.type = 'button';
+          pill.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:2147483647;background:#10b981;color:#052e23;border:1px solid rgba(255,255,255,0.28);border-radius:10px;padding:10px 16px;font:600 13.5px/1.2 "Segoe UI",system-ui,sans-serif;cursor:pointer;box-shadow:0 10px 26px rgba(0,0,0,0.45);';
+          pill.textContent = 'Adicionar extensão ao Obstruct';
+          pill.onclick = (ev) => {{
+            ev.preventDefault();
+            ev.stopPropagation();
+            const cur = extractId();
+            if (cur) triggerInstall(cur);
+          }};
+          document.documentElement.appendChild(pill);
+        }}
+      }};
+      document.addEventListener('click', (ev) => {{
+        const id = extractId();
+        if (!id || !ev.target || !ev.target.closest) return;
+        const btn = ev.target.closest('button, [role="button"], a');
+        if (!btn) return;
+        const txt = (btn.innerText || btn.textContent || '').trim().toLowerCase();
+        if (
+          txt === 'add to chrome' ||
+          txt === 'adicionar ao chrome' ||
+          txt === 'usar no chrome' ||
+          txt === 'instalar'
+        ) {{
+          ev.preventDefault();
+          ev.stopPropagation();
+          triggerInstall(id);
+        }}
+      }}, true);
+      if (document.readyState === 'loading') {{
+        document.addEventListener('DOMContentLoaded', syncCwsButton, {{ once: true }});
+      }} else {{
+        syncCwsButton();
+      }}
+      window.addEventListener('popstate', syncCwsButton);
+      setInterval(syncCwsButton, 900);
+    }}
   }} catch (_) {{}}
 }})();"#
     )
@@ -574,10 +659,12 @@ mod platform {
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use webview2_com::{
         AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+        BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
         CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
-        FaviconChangedEventHandler, HistoryChangedEventHandler,
+        FaviconChangedEventHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
         IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
         LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
+        ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
         ServerCertificateErrorDetectedEventHandler, TrySuspendCompletedHandler,
         WebResourceRequestedEventHandler, take_pwstr, wait_with_pump,
     };
@@ -588,8 +675,306 @@ mod platform {
     use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
     use windows::Win32::UI::Shell::SHCreateMemStream;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    };
     use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
     use wry::WebViewExtWindows;
+
+    pub fn bring_webview_to_front(webview: &wry::WebView) {
+        unsafe {
+            let hwnd = webview.hwnd();
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    pub fn attach_content_focus_listener(
+        webview: &wry::WebView,
+        proxy: EventLoopProxy<BrowserEvent>,
+    ) {
+        let controller = webview.controller();
+        unsafe {
+            let mut token = 0i64;
+            let _ = controller.add_GotFocus(
+                &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                    let _ = proxy.send_event(BrowserEvent::ContentFocused);
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+    }
+
+    pub fn sync_profile_extensions(
+        webview: &wry::WebView,
+        desired: &[crate::state::ExtensionRecord],
+        is_private: bool,
+        proxy: EventLoopProxy<BrowserEvent>,
+    ) {
+        let icore = webview.webview();
+        let desired_list: Vec<crate::state::ExtensionRecord> = desired.to_vec();
+        unsafe {
+            let Ok(wv13) = icore.cast::<ICoreWebView2_13>() else {
+                return;
+            };
+            let Ok(profile) = wv13.Profile() else {
+                return;
+            };
+            let Ok(profile7) = profile.cast::<ICoreWebView2Profile7>() else {
+                return;
+            };
+            let profile7_add = profile7.clone();
+            let _ = profile7.GetBrowserExtensions(&ProfileGetBrowserExtensionsCompletedHandler::create(
+                Box::new(move |hr, list_opt| {
+                    if hr.is_err() {
+                        return Ok(());
+                    }
+                    let mut existing: Vec<(String, String, bool)> = Vec::new();
+                    let mut loaded_handles: Vec<(String, String, bool, ICoreWebView2BrowserExtension)> =
+                        Vec::new();
+                    if let Some(list) = list_opt {
+                        let mut count = 0u32;
+                        if list.Count(&mut count).is_ok() {
+                            for idx in 0..count {
+                                if let Ok(ext) = list.GetValueAtIndex(idx) {
+                                    let mut id_ptr = PWSTR::null();
+                                    let mut nm_ptr = PWSTR::null();
+                                    let mut en = BOOL::default();
+                                    let id = if ext.Id(&mut id_ptr).is_ok() {
+                                        take_pwstr(id_ptr)
+                                    } else {
+                                        String::new()
+                                    };
+                                    let name = if ext.Name(&mut nm_ptr).is_ok() {
+                                        take_pwstr(nm_ptr)
+                                    } else {
+                                        String::new()
+                                    };
+                                    let _ = ext.IsEnabled(&mut en);
+                                    loaded_handles.push((id.clone(), name.clone(), en.as_bool(), ext));
+                                }
+                            }
+                        }
+                    }
+
+                    // Match existing WebView2 extensions against Obstruct store
+                    let mut matched_desired = HashSet::new();
+                    for (rt_id, rt_name, was_en, handle) in loaded_handles {
+                        let found = desired_list.iter().find(|d| {
+                            d.runtime_id == rt_id
+                                || d.id == rt_id
+                                || (!rt_name.is_empty() && d.name.eq_ignore_ascii_case(&rt_name))
+                        });
+                        if let Some(rec) = found {
+                            matched_desired.insert(rec.id.clone());
+                            let want_en = rec.enabled && (!is_private || rec.allow_incognito);
+                            if was_en != want_en {
+                                let _ = handle.Enable(
+                                    want_en,
+                                    &BrowserExtensionEnableCompletedHandler::create(Box::new(
+                                        |_| Ok(()),
+                                    )),
+                                );
+                            }
+                            existing.push((rec.id.clone(), rt_id, want_en));
+                        } else {
+                            let _ = handle.Remove(&BrowserExtensionRemoveCompletedHandler::create(
+                                Box::new(|_| Ok(())),
+                            ));
+                        }
+                    }
+
+                    for rec in &desired_list {
+                        let want_en = rec.enabled && (!is_private || rec.allow_incognito);
+                        if matched_desired.contains(&rec.id) || !want_en {
+                            continue;
+                        }
+                        if !std::path::Path::new(&rec.path).is_dir() {
+                            continue;
+                        }
+                        let folder_h = HSTRING::from(rec.path.as_str());
+                        let proxy_add = proxy.clone();
+                        let rec_id = rec.id.clone();
+                        let _ = profile7_add.AddBrowserExtension(
+                            &folder_h,
+                            &ProfileAddBrowserExtensionCompletedHandler::create(Box::new(
+                                move |err, ext_opt| {
+                                    if err.is_ok() {
+                                        if let Some(ext) = ext_opt {
+                                            let mut id_ptr = PWSTR::null();
+                                            let rt_id = if ext.Id(&mut id_ptr).is_ok() {
+                                                take_pwstr(id_ptr)
+                                            } else {
+                                                rec_id.clone()
+                                            };
+                                            let _ = proxy_add.send_event(
+                                                BrowserEvent::ExtensionsSynced {
+                                                    items: vec![(rec_id.clone(), rt_id, true)],
+                                                },
+                                            );
+                                        }
+                                    }
+                                    Ok(())
+                                },
+                            )),
+                        );
+                    }
+
+                    if !existing.is_empty() {
+                        let _ = proxy.send_event(BrowserEvent::ExtensionsSynced { items: existing });
+                    }
+                    Ok(())
+                }),
+            ));
+        }
+    }
+
+    pub fn enable_profile_extension(
+        webview: &wry::WebView,
+        runtime_id: &str,
+        folder_id: &str,
+        name: &str,
+        enabled: bool,
+    ) {
+        let icore = webview.webview();
+        let rt_id_t = runtime_id.to_string();
+        let fid_t = folder_id.to_string();
+        let name_t = name.to_string();
+        unsafe {
+            let Ok(wv13) = icore.cast::<ICoreWebView2_13>() else {
+                return;
+            };
+            let Ok(profile) = wv13.Profile() else {
+                return;
+            };
+            let Ok(profile7) = profile.cast::<ICoreWebView2Profile7>() else {
+                return;
+            };
+            let _ = profile7.GetBrowserExtensions(&ProfileGetBrowserExtensionsCompletedHandler::create(
+                Box::new(move |hr, list_opt| {
+                    if hr.is_err() {
+                        return Ok(());
+                    }
+                    if let Some(list) = list_opt {
+                        let mut count = 0u32;
+                        if list.Count(&mut count).is_ok() {
+                            for idx in 0..count {
+                                if let Ok(ext) = list.GetValueAtIndex(idx) {
+                                    let mut id_ptr = PWSTR::null();
+                                    let mut nm_ptr = PWSTR::null();
+                                    let id = if ext.Id(&mut id_ptr).is_ok() {
+                                        take_pwstr(id_ptr)
+                                    } else {
+                                        String::new()
+                                    };
+                                    let nm = if ext.Name(&mut nm_ptr).is_ok() {
+                                        take_pwstr(nm_ptr)
+                                    } else {
+                                        String::new()
+                                    };
+                                    if id == rt_id_t
+                                        || id == fid_t
+                                        || (!name_t.is_empty() && nm.eq_ignore_ascii_case(&name_t))
+                                    {
+                                        let _ = ext.Enable(
+                                            enabled,
+                                            &BrowserExtensionEnableCompletedHandler::create(
+                                                Box::new(|_| Ok(())),
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Ok(())
+                }),
+            ));
+        }
+    }
+
+    pub fn remove_profile_extension(
+        webview: &wry::WebView,
+        runtime_id: &str,
+        folder_id: &str,
+        name: &str,
+    ) {
+        let icore = webview.webview();
+        let rt_id_t = runtime_id.to_string();
+        let fid_t = folder_id.to_string();
+        let name_t = name.to_string();
+        unsafe {
+            let Ok(wv13) = icore.cast::<ICoreWebView2_13>() else {
+                return;
+            };
+            let Ok(profile) = wv13.Profile() else {
+                return;
+            };
+            let Ok(profile7) = profile.cast::<ICoreWebView2Profile7>() else {
+                return;
+            };
+            let _ = profile7.GetBrowserExtensions(&ProfileGetBrowserExtensionsCompletedHandler::create(
+                Box::new(move |hr, list_opt| {
+                    if hr.is_err() {
+                        return Ok(());
+                    }
+                    if let Some(list) = list_opt {
+                        let mut count = 0u32;
+                        if list.Count(&mut count).is_ok() {
+                            for idx in 0..count {
+                                if let Ok(ext) = list.GetValueAtIndex(idx) {
+                                    let mut id_ptr = PWSTR::null();
+                                    let mut nm_ptr = PWSTR::null();
+                                    let id = if ext.Id(&mut id_ptr).is_ok() {
+                                        take_pwstr(id_ptr)
+                                    } else {
+                                        String::new()
+                                    };
+                                    let nm = if ext.Name(&mut nm_ptr).is_ok() {
+                                        take_pwstr(nm_ptr)
+                                    } else {
+                                        String::new()
+                                    };
+                                    if id == rt_id_t
+                                        || id == fid_t
+                                        || (!name_t.is_empty() && nm.eq_ignore_ascii_case(&name_t))
+                                    {
+                                        let _ = ext.Remove(
+                                            &BrowserExtensionRemoveCompletedHandler::create(
+                                                Box::new(|_| Ok(())),
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Ok(())
+                }),
+            ));
+        }
+    }
+
+    pub fn apply_linux_extension_scripts(
+        _tab_id: u64,
+        _webview: &wry::WebView,
+        _extensions: &[crate::state::ExtensionRecord],
+        _is_private: bool,
+    ) {
+    }
+
+    pub fn prepare_linux_memory_limits() {}
+
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    pub fn optimize_linux_web_context(_ctx: &wry::WebContext, _conservative: bool) {}
 
     pub fn open_downloaded_file(path: &str) {
         if std::path::Path::new(path).exists() {
@@ -852,6 +1237,13 @@ pub fn configure_tab_webview(
                         return Ok(());
                     }
                     let req_uri = take_pwstr(uri_ptr);
+                    if req_uri.starts_with("chrome-extension://")
+                        || req_uri.starts_with("extension://")
+                        || req_uri.starts_with("edge://")
+                        || req_uri.starts_with("devtools://")
+                    {
+                        return Ok(());
+                    }
 
                     let top_host = wv.as_ref().and_then(|w| {
                         let mut src_ptr = PWSTR::null();
@@ -1214,14 +1606,195 @@ mod platform {
     use std::cell::RefCell;
     use std::path::Path;
     use webkit2gtk::{
-        CookieAcceptPolicy, CookieManagerExt, LoadEvent, SettingsExt,
-        UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime,
-        WebViewExt, WebsiteDataManagerExt,
+        CacheModel, CookieAcceptPolicy, CookieManagerExt, LoadEvent, MemoryPressureSettings,
+        SettingsExt, UserContentInjectedFrames, UserContentManagerExt, UserScript,
+        UserScriptInjectionTime, UserStyleLevel, UserStyleSheet, WebContextExt as WkWebContextExt,
+        WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
     };
-    use wry::WebViewExtUnix;
+    use wry::{WebContextExt as WryWebContextExt, WebViewExtUnix};
 
     thread_local! {
         static LINUX_TAB_SCRIPTS: RefCell<HashMap<u64, UserScript>> = RefCell::new(HashMap::new());
+        static LINUX_EXT_SCRIPTS: RefCell<HashMap<u64, (Vec<UserScript>, Vec<UserStyleSheet>)>> = RefCell::new(HashMap::new());
+    }
+
+    pub fn prepare_linux_memory_limits() {
+        let mut mps = MemoryPressureSettings::new();
+        mps.set_memory_limit(192);
+        mps.set_conservative_threshold(0.50);
+        mps.set_strict_threshold(0.75);
+        mps.set_kill_threshold(0.95);
+        mps.set_poll_interval(5.0);
+        WebsiteDataManager::set_memory_pressure_settings(&mut mps);
+    }
+
+    pub fn optimize_linux_web_context(ctx: &wry::WebContext, conservative: bool) {
+        ctx.context().set_cache_model(if conservative {
+            CacheModel::DocumentViewer
+        } else {
+            CacheModel::DocumentBrowser
+        });
+    }
+
+    pub fn bring_webview_to_front(webview: &wry::WebView) {
+        use gtk::prelude::WidgetExt;
+        if let Some(win) = webview.webview().window() {
+            win.raise();
+        }
+    }
+
+    pub fn attach_content_focus_listener(
+        webview: &wry::WebView,
+        proxy: EventLoopProxy<BrowserEvent>,
+    ) {
+        use gtk::prelude::WidgetExt;
+        webview.webview().connect_focus_in_event(move |_, _| {
+            let _ = proxy.send_event(BrowserEvent::ContentFocused);
+            glib::Propagation::Proceed
+        });
+    }
+
+    pub fn sync_profile_extensions(
+        _webview: &wry::WebView,
+        _desired: &[crate::state::ExtensionRecord],
+        _is_private: bool,
+        _proxy: EventLoopProxy<BrowserEvent>,
+    ) {
+    }
+
+    pub fn enable_profile_extension(
+        _webview: &wry::WebView,
+        _runtime_id: &str,
+        _folder_id: &str,
+        _name: &str,
+        _enabled: bool,
+    ) {
+    }
+
+    pub fn remove_profile_extension(
+        _webview: &wry::WebView,
+        _runtime_id: &str,
+        _folder_id: &str,
+        _name: &str,
+    ) {
+    }
+
+    fn pattern_to_webkit_match(pat: &str) -> String {
+        if pat == "<all_urls>" {
+            "https://*/*".to_string()
+        } else {
+            pat.to_string()
+        }
+    }
+
+    pub fn apply_linux_extension_scripts(
+        tab_id: u64,
+        webview: &wry::WebView,
+        extensions: &[crate::state::ExtensionRecord],
+        is_private: bool,
+    ) {
+        let wk = webview.webview();
+        let Some(mgr) = wk.user_content_manager() else {
+            return;
+        };
+        LINUX_EXT_SCRIPTS.with(|map| {
+            if let Some((old_js, old_css)) = map.borrow_mut().remove(&tab_id) {
+                for s in old_js {
+                    mgr.remove_script(&s);
+                }
+                for st in old_css {
+                    mgr.remove_style_sheet(&st);
+                }
+            }
+            let active: Vec<crate::state::ExtensionRecord> = extensions
+                .iter()
+                .filter(|e| e.enabled && (!is_private || e.allow_incognito))
+                .cloned()
+                .collect();
+            if active.is_empty() {
+                return;
+            }
+            let rules = crate::extensions::collect_content_scripts(&active);
+            let mut added_js = Vec::new();
+            let mut added_css = Vec::new();
+
+            // Lightweight chrome.runtime / chrome.storage compatibility shim for WebKit content scripts
+            let shim = r#"(function(){
+  if (!window.chrome) window.chrome = {};
+  if (!window.chrome.runtime) {
+    window.chrome.runtime = {
+      id: 'obstruct-webkit-compat',
+      getManifest: function(){ return {}; },
+      getURL: function(p){ return String(p || ''); },
+      sendMessage: function(_, cb){ if (typeof cb === 'function') cb(); return Promise.resolve(); },
+      onMessage: { addListener: function(){}, removeListener: function(){} }
+    };
+  }
+  if (!window.chrome.storage) {
+    const mk = () => ({
+      get: function(k, cb){ if (typeof cb === 'function') cb({}); return Promise.resolve({}); },
+      set: function(o, cb){ if (typeof cb === 'function') cb(); return Promise.resolve(); }
+    });
+    window.chrome.storage = { local: mk(), sync: mk(), session: mk() };
+  }
+})();"#;
+            let shim_script = UserScript::new(
+                shim,
+                UserContentInjectedFrames::AllFrames,
+                UserScriptInjectionTime::Start,
+                &[],
+                &[],
+            );
+            mgr.add_script(&shim_script);
+            added_js.push(shim_script);
+
+            for rule in rules {
+                let mut allow_buf: Vec<String> = Vec::new();
+                for m in &rule.matches {
+                    if m == "<all_urls>" {
+                        allow_buf.push("https://*/*".to_string());
+                        allow_buf.push("http://*/*".to_string());
+                    } else {
+                        allow_buf.push(pattern_to_webkit_match(m));
+                    }
+                }
+                let allow_refs: Vec<&str> = allow_buf.iter().map(String::as_str).collect();
+                let block_refs: Vec<&str> = rule.exclude_matches.iter().map(String::as_str).collect();
+                let frames = if rule.all_frames {
+                    UserContentInjectedFrames::AllFrames
+                } else {
+                    UserContentInjectedFrames::TopFrame
+                };
+                let when = if rule.run_at_start {
+                    UserScriptInjectionTime::Start
+                } else {
+                    UserScriptInjectionTime::End
+                };
+
+                for css_p in &rule.css_paths {
+                    if let Ok(css_src) = std::fs::read_to_string(css_p) {
+                        let sheet = UserStyleSheet::new(
+                            &css_src,
+                            frames,
+                            UserStyleLevel::Author,
+                            &allow_refs,
+                            &block_refs,
+                        );
+                        mgr.add_style_sheet(&sheet);
+                        added_css.push(sheet);
+                    }
+                }
+                for js_p in &rule.js_paths {
+                    if let Ok(js_src) = std::fs::read_to_string(js_p) {
+                        let us = UserScript::new(&js_src, frames, when, &allow_refs, &block_refs);
+                        mgr.add_script(&us);
+                        added_js.push(us);
+                    }
+                }
+            }
+
+            map.borrow_mut().insert(tab_id, (added_js, added_css));
+        });
     }
 
     pub fn open_downloaded_file(path: &str) {
@@ -1255,7 +1828,27 @@ mod platform {
         webview.webview().set_is_muted(muted);
     }
 
-    pub fn configure_shell_webview(_webview: &wry::WebView, _proxy: EventLoopProxy<BrowserEvent>) {}
+    pub fn configure_shell_webview(webview: &wry::WebView, proxy: EventLoopProxy<BrowserEvent>) {
+        use gtk::prelude::WidgetExt;
+        let wk = webview.webview();
+        let act_proxy = proxy.clone();
+        wk.connect_key_press_event(move |_, ev| {
+            use gdk::ModifierType;
+            use gdk::keys::constants;
+            let mods = ev.state();
+            let ctrl = mods.contains(ModifierType::CONTROL_MASK);
+            let shift = mods.contains(ModifierType::SHIFT_MASK);
+            let alt = mods.contains(ModifierType::MOD1_MASK);
+            let key = ev.keyval();
+            if let Some(a) = map_gdk_shortcut(ctrl, shift, alt, key) {
+                let _ = act_proxy.send_event(BrowserEvent::Shortcut(a));
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        let _ = proxy;
+    }
 
     pub fn refresh_tab_init_script(
         tab_id: u64,
@@ -1403,9 +1996,40 @@ mod platform {
         });
     }
 
+    fn map_gdk_shortcut(
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+        key: gdk::keys::Key,
+    ) -> Option<ShortcutAction> {
+        use gdk::keys::constants;
+        match (ctrl, shift, alt, key) {
+            (true, false, false, constants::t | constants::T) => Some(ShortcutAction::NewTab),
+            (true, true, false, constants::N | constants::n) => Some(ShortcutAction::NewPrivateTab),
+            (true, true, false, constants::O | constants::o) => Some(ShortcutAction::NewTorTab),
+            (true, false, false, constants::w | constants::W) => Some(ShortcutAction::CloseTab),
+            (true, false, false, constants::l | constants::L) => Some(ShortcutAction::FocusOmnibox),
+            (false, false, true, constants::d | constants::D) => Some(ShortcutAction::FocusOmnibox),
+            (true, false, false, constants::Tab) => Some(ShortcutAction::NextTab),
+            (true, true, false, constants::ISO_Left_Tab | constants::Tab) => Some(ShortcutAction::PrevTab),
+            (true, false, false, constants::r | constants::R) => Some(ShortcutAction::Reload),
+            (false, false, false, constants::F5) => Some(ShortcutAction::Reload),
+            (false, false, true, constants::Left) => Some(ShortcutAction::GoBack),
+            (false, false, true, constants::Right) => Some(ShortcutAction::GoForward),
+            (true, false, false, constants::d | constants::D) => Some(ShortcutAction::ToggleBookmark),
+            (true, false, false, constants::h | constants::H) => Some(ShortcutAction::OpenHistory),
+            (true, false, false, constants::j | constants::J) => Some(ShortcutAction::OpenDownloads),
+            (true, false, false, constants::comma) => Some(ShortcutAction::OpenSettings),
+            (true, true, false, constants::E | constants::e) => Some(ShortcutAction::HibernateInactive),
+            (false, false, false, constants::F7) => Some(ShortcutAction::ToggleCaretBrowsing),
+            (false, false, false, constants::F11) => Some(ShortcutAction::ToggleFullscreen),
+            (false, false, false, constants::F12) => Some(ShortcutAction::ToggleDevtools),
+            _ => None,
+        }
+    }
+
     pub fn attach_gtk_shortcuts(gtk_win: &gtk::ApplicationWindow, proxy: EventLoopProxy<BrowserEvent>) {
         use gdk::ModifierType;
-        use gdk::keys::constants;
         use gtk::prelude::WidgetExt;
 
         gtk_win.connect_key_press_event(move |_, ev| {
@@ -1415,31 +2039,7 @@ mod platform {
             let alt = mods.contains(ModifierType::MOD1_MASK);
             let key = ev.keyval();
 
-            let act = match (ctrl, shift, alt, key) {
-                (true, false, false, constants::t | constants::T) => Some(ShortcutAction::NewTab),
-                (true, true, false, constants::N | constants::n) => Some(ShortcutAction::NewPrivateTab),
-                (true, true, false, constants::O | constants::o) => Some(ShortcutAction::NewTorTab),
-                (true, false, false, constants::w | constants::W) => Some(ShortcutAction::CloseTab),
-                (true, false, false, constants::l | constants::L) => Some(ShortcutAction::FocusOmnibox),
-                (false, false, true, constants::d | constants::D) => Some(ShortcutAction::FocusOmnibox),
-                (true, false, false, constants::Tab) => Some(ShortcutAction::NextTab),
-                (true, true, false, constants::ISO_Left_Tab | constants::Tab) => Some(ShortcutAction::PrevTab),
-                (true, false, false, constants::r | constants::R) => Some(ShortcutAction::Reload),
-                (false, false, false, constants::F5) => Some(ShortcutAction::Reload),
-                (false, false, true, constants::Left) => Some(ShortcutAction::GoBack),
-                (false, false, true, constants::Right) => Some(ShortcutAction::GoForward),
-                (true, false, false, constants::d | constants::D) => Some(ShortcutAction::ToggleBookmark),
-                (true, false, false, constants::h | constants::H) => Some(ShortcutAction::OpenHistory),
-                (true, false, false, constants::j | constants::J) => Some(ShortcutAction::OpenDownloads),
-                (true, false, false, constants::comma) => Some(ShortcutAction::OpenSettings),
-                (true, true, false, constants::E | constants::e) => Some(ShortcutAction::HibernateInactive),
-                (false, false, false, constants::F7) => Some(ShortcutAction::ToggleCaretBrowsing),
-                (false, false, false, constants::F11) => Some(ShortcutAction::ToggleFullscreen),
-                (false, false, false, constants::F12) => Some(ShortcutAction::ToggleDevtools),
-                _ => None,
-            };
-
-            if let Some(a) = act {
+            if let Some(a) = map_gdk_shortcut(ctrl, shift, alt, key) {
                 let _ = proxy.send_event(BrowserEvent::Shortcut(a));
                 glib::Propagation::Stop
             } else {

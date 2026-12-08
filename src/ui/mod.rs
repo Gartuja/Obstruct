@@ -4,6 +4,7 @@ use std::path::Path;
 pub const CHROME_HTML_RAW: &str = include_str!("chrome.html");
 pub const INTERNAL_HTML_RAW: &str = include_str!("internal.html");
 pub const PANEL_HTML_RAW: &str = include_str!("panel.html");
+pub const POPOVER_HTML_RAW: &str = include_str!("popover.html");
 
 fn image_mime_for_path(path: &Path) -> &'static str {
     let ext = path
@@ -37,6 +38,7 @@ pub fn serve_shell_asset(path: &str, wallpaper_path: Option<&Path>) -> (&'static
                 .into_bytes(),
         ),
         "/panel.html" => ("text/html; charset=utf-8", PANEL_HTML_RAW.as_bytes().to_vec()),
+        "/popover.html" => ("text/html; charset=utf-8", POPOVER_HTML_RAW.as_bytes().to_vec()),
         "/obstruct.svg" => ("image/svg+xml; charset=utf-8", OBSTRUCT_SVG.as_bytes().to_vec()),
         "/wallpaper" => {
             if let Some(wp) = wallpaper_path {

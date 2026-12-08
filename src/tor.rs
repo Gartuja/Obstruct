@@ -268,7 +268,7 @@ fn parse_https_url(url: &str) -> Option<(String, String)> {
 }
 
 #[cfg(target_os = "windows")]
-fn http_get_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn http_get_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     let (host, path) = parse_https_url(url).ok_or_else(|| "URL inválida".to_string())?;
     unsafe {
         let session = WinHttpOpen(
@@ -392,7 +392,7 @@ fn parse_chunked_body(raw: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(target_os = "linux")]
-fn http_get_bytes(start_url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn http_get_bytes(start_url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     use std::io::{Read, Write};
     let mut url = start_url.to_string();
     let connector = native_tls::TlsConnector::new().map_err(|e| format!("TLS: {e}"))?;

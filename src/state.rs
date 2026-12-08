@@ -129,6 +129,7 @@ pub struct Settings {
     pub dim_inactive_tabs: bool,
     pub sidebar_mode: SidebarMode,
     pub sidebar_position: SidebarPosition,
+    pub extensions_allow_incognito: bool,
 }
 
 impl Default for Settings {
@@ -213,6 +214,7 @@ impl Default for Settings {
             dim_inactive_tabs: true,
             sidebar_mode: SidebarMode::Never,
             sidebar_position: SidebarPosition::Right,
+            extensions_allow_incognito: false,
         }
     }
 }
@@ -256,6 +258,40 @@ pub struct ClosedTabEntry {
     pub timestamp: String,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionRecord {
+    pub id: String,
+    #[serde(default)]
+    pub runtime_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub allow_incognito: bool,
+    #[serde(default)]
+    pub popup_path: Option<String>,
+    #[serde(default)]
+    pub options_path: Option<String>,
+    #[serde(default)]
+    pub icon_path: Option<String>,
+    #[serde(default)]
+    pub manifest_version: u8,
+    #[serde(default)]
+    pub permissions_summary: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct PersistentStore {
@@ -264,6 +300,7 @@ pub struct PersistentStore {
     pub history: Vec<HistoryEntry>,
     pub search_history: Vec<String>,
     pub downloads: Vec<DownloadEntry>,
+    pub extensions: Vec<ExtensionRecord>,
 }
 
 impl PersistentStore {
@@ -342,6 +379,7 @@ impl PersistentStore {
             history: Vec::new(),
             search_history: Vec::new(),
             downloads: Vec::new(),
+            extensions: Vec::new(),
         }
     }
 
