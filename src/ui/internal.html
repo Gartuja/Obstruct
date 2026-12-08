@@ -59,31 +59,70 @@
   .hero-logo {
     position: relative; width: 96px; height: 96px;
     display: inline-flex; align-items: center; justify-content: center;
-    cursor: pointer; border-radius: 50%; user-select: none;
+    cursor: pointer; border-radius: 50%; user-select: none; overflow: visible;
     transition: transform 0.2s ease, filter 0.2s ease;
   }
   .hero-logo:hover { transform: scale(1.04); filter: drop-shadow(0 0 10px rgba(16, 185, 129, 0.35)); }
-  .hero-logo svg { width: 82px; height: 82px; will-change: transform; }
-  .hero-logo .ouro-halo {
-    position: absolute; inset: 4px; border-radius: 50%; pointer-events: none; opacity: 0;
-    border: 2px solid transparent;
-    border-top-color: #5eead4; border-right-color: rgba(16, 185, 129, 0.65);
-    box-shadow: 0 0 18px rgba(16, 185, 129, 0.35), inset 0 0 12px rgba(94, 234, 212, 0.22);
+  .hero-logo .ouro-base { width: 82px; height: 82px; display: flex; align-items: center; justify-content: center; will-change: transform, opacity; }
+  .hero-logo .ouro-base svg { width: 82px; height: 82px; }
+  .hero-logo .ouro-fx {
+    position: absolute; left: 50%; top: 50%; width: 152px; height: 152px;
+    transform: translate(-50%, -50%); pointer-events: none; overflow: visible;
+    opacity: 0; display: none;
   }
-  .hero-logo.ouro-anim svg { animation: ouroSpin 1.35s cubic-bezier(0.22, 1, 0.36, 1); }
-  .hero-logo.ouro-anim .ouro-halo { animation: ouroHalo 1.35s cubic-bezier(0.22, 1, 0.36, 1); }
-  @keyframes ouroSpin {
-    0% { transform: rotate(0deg) scale(1); filter: drop-shadow(0 0 0 rgba(16,185,129,0)); }
-    16% { transform: rotate(18deg) scale(0.92); filter: drop-shadow(0 0 10px rgba(16,185,129,0.55)); }
-    56% { transform: rotate(-205deg) scale(1.13); filter: drop-shadow(0 0 22px rgba(94,234,212,0.92)); }
-    86% { transform: rotate(-348deg) scale(1.03); filter: drop-shadow(0 0 14px rgba(16,185,129,0.68)); }
-    100% { transform: rotate(-360deg) scale(1); filter: drop-shadow(0 0 0 rgba(16,185,129,0)); }
+  .hero-logo.ouro-anim .ouro-fx { display: block; opacity: 1; }
+  .hero-logo.ouro-anim .ouro-base { animation: ouroMainSeq 4.2s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+  .hero-logo .fx-eye { opacity: 0; transform-origin: 128px 128px; }
+  .hero-logo.ouro-anim .fx-eye { animation: ouroEyeSeq 4.2s ease-in-out forwards; }
+  .hero-logo .fx-eye-lids { transform-origin: 128px 128px; }
+  .hero-logo.ouro-anim .fx-eye-lids { animation: ouroBlinkSeq 4.2s ease-in-out forwards; }
+  .hero-logo .fx-burst { opacity: 0; transform-origin: 128px 128px; }
+  .hero-logo.ouro-anim .fx-burst { animation: ouroBurstSeq 4.2s ease-out forwards; }
+  .hero-logo .fx-rays { transform-origin: 128px 128px; }
+  .hero-logo.ouro-anim .fx-rays { animation: ouroRaysSpin 4.2s linear forwards; }
+  .hero-logo .fx-sweep {
+    opacity: 0; transform-origin: 128px 128px;
+    stroke-dasharray: 566; stroke-dashoffset: 566;
   }
-  @keyframes ouroHalo {
-    0% { transform: scale(0.84) rotate(0deg); opacity: 0; }
-    20% { transform: scale(0.98) rotate(-45deg); opacity: 0.92; }
-    65% { transform: scale(1.24) rotate(-210deg); opacity: 0.6; }
-    100% { transform: scale(1.42) rotate(-360deg); opacity: 0; }
+  .hero-logo.ouro-anim .fx-sweep { animation: ouroSweepSeq 4.2s cubic-bezier(0.25, 0.85, 0.35, 1) forwards; }
+
+  @keyframes ouroMainSeq {
+    0%   { transform: scale(1) rotate(0deg); opacity: 1; filter: drop-shadow(0 0 0 rgba(16,185,129,0)); }
+    7%   { transform: scale(1.08) rotate(8deg); opacity: 1; filter: drop-shadow(0 0 14px rgba(94,234,212,0.85)); }
+    16%  { transform: scale(0.24) rotate(-36deg); opacity: 0; filter: drop-shadow(0 0 6px rgba(94,234,212,0.4)); }
+    74%  { transform: scale(0.86) rotate(24deg); opacity: 0; }
+    86%  { transform: scale(1.07) rotate(-4deg); opacity: 1; filter: drop-shadow(0 0 18px rgba(94,234,212,0.9)); }
+    100% { transform: scale(1) rotate(0deg); opacity: 1; filter: drop-shadow(0 0 0 rgba(16,185,129,0)); }
+  }
+  @keyframes ouroEyeSeq {
+    0%, 11% { opacity: 0; transform: scale(0.72); }
+    20%     { opacity: 1; transform: scale(1.04); filter: drop-shadow(0 0 12px rgba(167,243,208,0.85)); }
+    37%     { opacity: 1; transform: scale(1); filter: drop-shadow(0 0 14px rgba(251,191,36,0.65)); }
+    46%, 100% { opacity: 0; transform: scale(1.18); }
+  }
+  @keyframes ouroBlinkSeq {
+    0%, 13% { transform: scaleY(0.14); }
+    21%     { transform: scaleY(1); }
+    28%     { transform: scaleY(0.88); }
+    35%, 100% { transform: scaleY(1.08); }
+  }
+  @keyframes ouroBurstSeq {
+    0%, 35% { opacity: 0; transform: scale(0.22); }
+    45%     { opacity: 1; transform: scale(0.96); filter: drop-shadow(0 0 20px rgba(249,115,22,0.95)); }
+    58%     { opacity: 1; transform: scale(1.12); filter: drop-shadow(0 0 28px rgba(220,38,38,0.95)); }
+    71%     { opacity: 0.92; transform: scale(1.36); filter: drop-shadow(0 0 24px rgba(239,68,68,0.8)); }
+    81%, 100% { opacity: 0; transform: scale(1.62); }
+  }
+  @keyframes ouroRaysSpin {
+    0%, 35% { transform: rotate(0deg); }
+    82%, 100% { transform: rotate(-110deg); }
+  }
+  @keyframes ouroSweepSeq {
+    0%, 62% { opacity: 0; stroke-dashoffset: 566; transform: rotate(-115deg) scale(1.06); stroke: #ef4444; }
+    69%     { opacity: 0.95; stroke: #f97316; }
+    79%     { opacity: 1; stroke-dashoffset: 0; transform: rotate(-280deg) scale(1.0); stroke: #10b981; }
+    90%     { opacity: 0.5; stroke-dashoffset: -280; transform: rotate(-360deg) scale(0.98); stroke: #5eead4; }
+    100%    { opacity: 0; stroke-dashoffset: -566; transform: rotate(-410deg) scale(0.96); }
   }
   .hero h1 { font-size: 28px; font-weight: 600; letter-spacing: -0.02em; margin-top: 10px; }
   .clock-digital {
@@ -390,7 +429,7 @@
         <h3>Atualizações do Obstruct (GitHub Releases)</h3>
         <div class="setting-row" style="flex-wrap:wrap">
           <div style="flex:1;min-width:220px">
-            <div class="setting-name">Versão instalada: v${esc(u.current_version || '0.9.1')} ${u.is_portable ? '<span class="ext-badge">Portátil</span>' : '<span class="ext-badge">Instalado</span>'}</div>
+            <div class="setting-name">Versão instalada: v${esc(u.current_version || '0.9.2')} ${u.is_portable ? '<span class="ext-badge">Portátil</span>' : '<span class="ext-badge">Instalado</span>'}</div>
             <div class="setting-desc">${esc(u.error || u.progress_msg || 'Busca diretamente nas releases oficiais do GitHub (Gartuja/Obstruct).')}</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -413,13 +452,70 @@
     if (LAST_STATE) window.__OBSTRUCT_INTERNAL__(LAST_STATE);
   }
 
+  let OURO_ANIM_UNTIL = 0;
+  let OURO_DEFERRED_STATE = null;
+  const OURO_FX_SVG = `
+    <svg class="ouro-fx" viewBox="0 0 256 256" fill="none" aria-hidden="true">
+      <defs>
+        <radialGradient id="ouroFire" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#071018"/>
+          <stop offset="22%" stop-color="#071018"/>
+          <stop offset="30%" stop-color="#fef08a"/>
+          <stop offset="56%" stop-color="#f97316"/>
+          <stop offset="80%" stop-color="#dc2626"/>
+          <stop offset="100%" stop-color="rgba(220,38,38,0)"/>
+        </radialGradient>
+        <linearGradient id="ouroEdgeGrad" x1="20" y1="220" x2="236" y2="36" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#ef4444"/>
+          <stop offset="50%" stop-color="#f97316"/>
+          <stop offset="100%" stop-color="#10b981"/>
+        </linearGradient>
+      </defs>
+      <g class="fx-eye">
+        <g stroke="var(--accent-text)" stroke-width="3.2" stroke-linecap="round" opacity="0.92">
+          <line x1="60" y1="100" x2="26" y2="82"/>
+          <line x1="50" y1="128" x2="14" y2="128"/>
+          <line x1="60" y1="156" x2="26" y2="174"/>
+          <line x1="196" y1="100" x2="230" y2="82"/>
+          <line x1="206" y1="128" x2="242" y2="128"/>
+          <line x1="196" y1="156" x2="230" y2="174"/>
+        </g>
+        <g class="fx-eye-lids">
+          <path d="M 48 128 Q 128 70 208 128 Q 128 186 48 128 Z" fill="rgba(7,16,24,0.9)" stroke="var(--accent-text)" stroke-width="3.4" stroke-linejoin="round"/>
+          <circle cx="128" cy="128" r="24" stroke="#5eead4" stroke-width="2.6" fill="rgba(16,185,129,0.14)"/>
+          <circle cx="128" cy="128" r="10.5" fill="#f8fafc"/>
+          <circle cx="128" cy="128" r="5" fill="#071018"/>
+          <circle cx="132" cy="123" r="2.2" fill="#ffffff"/>
+        </g>
+      </g>
+      <g class="fx-burst">
+        <circle cx="128" cy="128" r="88" fill="url(#ouroFire)"/>
+        <g class="fx-rays">
+          <circle cx="128" cy="128" r="56" stroke="#fde68a" stroke-width="34" stroke-dasharray="2 7.77" opacity="0.88"/>
+          <circle cx="128" cy="128" r="74" stroke="#f97316" stroke-width="28" stroke-dasharray="1.6 13.9" opacity="0.82"/>
+        </g>
+        <circle cx="128" cy="128" r="76" stroke="url(#ouroEdgeGrad)" stroke-width="3.5" opacity="0.9"/>
+        <circle cx="128" cy="128" r="20" fill="#071018" stroke="#fef08a" stroke-width="2"/>
+      </g>
+      <circle class="fx-sweep" cx="128" cy="128" r="90" stroke-width="11" stroke-linecap="round"/>
+    </svg>`;
+
   function playOuroAnim(el) {
     if (!el) return;
     el.classList.remove('ouro-anim');
     void el.offsetWidth;
     el.classList.add('ouro-anim');
+    OURO_ANIM_UNTIL = Date.now() + 4250;
     clearTimeout(el._ouroT);
-    el._ouroT = setTimeout(() => el.classList.remove('ouro-anim'), 1400);
+    el._ouroT = setTimeout(() => {
+      el.classList.remove('ouro-anim');
+      OURO_ANIM_UNTIL = 0;
+      if (OURO_DEFERRED_STATE) {
+        const s = OURO_DEFERRED_STATE;
+        OURO_DEFERRED_STATE = null;
+        window.__OBSTRUCT_INTERNAL__(s);
+      }
+    }, 4250);
   }
 
   function sw(key, val) {
@@ -1146,6 +1242,15 @@
     document.documentElement.setAttribute('data-theme', theme);
     const app = document.getElementById('app');
     const page = state.page || 'obstruct://newtab';
+    if (
+      page === 'obstruct://newtab'
+      && LAST_STATE && LAST_STATE.page === 'obstruct://newtab'
+      && Date.now() < OURO_ANIM_UNTIL
+      && document.querySelector('.hero-logo.ouro-anim')
+    ) {
+      OURO_DEFERRED_STATE = state;
+      return;
+    }
 
     if (page === 'obstruct://newtab' && state.has_home_wallpaper) {
       const scrim = theme === 'light'
@@ -1161,9 +1266,9 @@
       const engineName = { duckduckgo:'DuckDuckGo', startpage:'Startpage', brave:'Brave Search', qwant:'Qwant', google:'Google' }[s.search_engine] || 'DuckDuckGo';
       app.innerHTML = `
         <div class="hero">
-          <div class="hero-logo" title="Obstruct" onclick="playOuroAnim(this)">
-            <span class="ouro-halo"></span>
-            ${LOGO_SVG}
+          <div class="hero-logo" title="Clique para animar o Ouroboros" onclick="playOuroAnim(this)">
+            <div class="ouro-base">${LOGO_SVG}</div>
+            ${OURO_FX_SVG}
           </div>
           <h1>Obstruct</h1>
           ${s.show_home_clock !== false ? `<div id="nt-clock" class="clock-digital">${fmtClockNow()}</div>` : ''}
