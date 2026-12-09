@@ -496,6 +496,7 @@ struct BrowserApp {
     internal_ready: bool,
     smoke_test: bool,
     is_minimized: bool,
+    web_fullscreen: bool,
     ui_dirty: bool,
     last_ui_push: Instant,
     last_chrome_hash: u64,
@@ -614,6 +615,17 @@ impl BrowserApp {
         let win = self.window.inner_size();
         let win_w = (win.width as i32).max(320);
         let win_h = (win.height as i32).max(240);
+        if self.web_fullscreen {
+            let hidden = Rect {
+                position: WryPhysicalPosition::new(0, 0).into(),
+                size: WryPhysicalSize::new(1, 1).into(),
+            };
+            let full = Rect {
+                position: WryPhysicalPosition::new(0, 0).into(),
+                size: WryPhysicalSize::new(win_w as u32, win_h as u32).into(),
+            };
+            return (hidden, hidden, hidden, full, 0, 0);
+        }
         let chrome_h = self.scaled_px(self.current_chrome_height()).min(win_h - 80).max(40);
         let body_h = (win_h - chrome_h).max(80);
         let (left_l, right_l) = self.panel_logical_widths();
@@ -656,18 +668,20 @@ impl BrowserApp {
         let (x, y, w, h) = match &self.popover_kind {
             PopoverKind::Downloads => {
                 let w = self.scaled_px(360).min(win_w - 24);
-                let h = self.scaled_px(356).min(win_h - 96);
-                let x = (win_w - right_w - w - self.scaled_px(44)).clamp(8, (win_w - w - 8).max(8));
                 let y = self.scaled_px(self.base_popover_anchor_y().saturating_sub(4));
+                let max_h = (win_h - y - 12).max(160);
+                let h = self.scaled_px(356).min(max_h);
+                let x = (win_w - right_w - w - self.scaled_px(44)).clamp(8, (win_w - w - 8).max(8));
                 (x, y, w, h)
             }
             PopoverKind::Extensions => {
                 let rows = self.store.extensions.len().clamp(1, 5) as u32;
                 let logical_h = (118 + rows * 54).clamp(186, 388);
                 let w = self.scaled_px(344).min(win_w - 24);
-                let h = self.scaled_px(logical_h).min(win_h - 96);
-                let x = (win_w - right_w - w - self.scaled_px(76)).clamp(8, (win_w - w - 8).max(8));
                 let y = self.scaled_px(self.base_popover_anchor_y().saturating_sub(4));
+                let max_h = (win_h - y - 12).max(160);
+                let h = self.scaled_px(logical_h).min(max_h);
+                let x = (win_w - right_w - w - self.scaled_px(76)).clamp(8, (win_w - w - 8).max(8));
                 (x, y, w, h)
             }
             PopoverKind::Omnibox => {
@@ -681,9 +695,10 @@ impl BrowserApp {
             }
             PopoverKind::ExtPopup(_) => {
                 let w = self.scaled_px(400).min(win_w - 24);
-                let h = self.scaled_px(520).min(win_h - 96);
-                let x = (win_w - right_w - w - self.scaled_px(76)).clamp(8, (win_w - w - 8).max(8));
                 let y = self.scaled_px(self.base_popover_anchor_y().saturating_sub(4));
+                let max_h = (win_h - y - 12).max(160);
+                let h = self.scaled_px(520).min(max_h);
+                let x = (win_w - right_w - w - self.scaled_px(76)).clamp(8, (win_w - w - 8).max(8));
                 (x, y, w, h)
             }
             PopoverKind::None => (0, 0, 1, 1),
@@ -986,6 +1001,25 @@ impl BrowserApp {
 
     fn sync_panels_and_relayout(&mut self) {
         let (chrome_rect, left_rect, right_rect, body_rect, left_w, right_w) = self.compute_rects();
+
+        if self.web_fullscreen {
+            let _ = self.chrome_webview.set_visible(false);
+            if let Some(lp) = &self.left_panel_webview {
+                let _ = lp.set_visible(false);
+            }
+            if let Some(rp) = &self.right_panel_webview {
+                let _ = rp.set_visible(false);
+            }
+            self.set_webview_bounds(&self.internal_webview, body_rect);
+            if let Some(tab) = self.active_tab() {
+                if let Some(wv) = &tab.webview {
+                    self.set_webview_bounds(wv, body_rect);
+                }
+            }
+            self.sync_floating_overlays();
+            return;
+        }
+        let _ = self.chrome_webview.set_visible(true);
 
         if left_w > 0 && self.left_panel_webview.is_none() {
             self.left_panel_webview = self.spawn_side_panel("left", left_rect);
@@ -1380,6 +1414,7 @@ impl BrowserApp {
         self.ext_install_msg = format!("Baixando extensão {ext_id} da Chrome Web Store...");
         self.notice_banner = Some(self.ext_install_msg.clone());
         self.notice_ticks = 6;
+        self.relayout();
         self.ui_dirty = true;
         extensions::spawn_webstore_install(ext_id, self.proxy.clone());
     }
@@ -1403,6 +1438,7 @@ impl BrowserApp {
         self.web_extensions_synced = false;
         self.loaded_profile_ext_ids.clear();
         self.sync_extensions_live_state();
+        self.relayout();
         self.ui_dirty = true;
     }
 
@@ -2297,6 +2333,10 @@ impl BrowserApp {
 
     fn open_internal_page(&mut self, page: &str) {
         self.close_chrome_popovers();
+        if self.web_fullscreen {
+            self.web_fullscreen = false;
+            self.window.set_fullscreen(None);
+        }
         if page == "obstruct://downloads" {
             state::sync_downloads_disk_state(&mut self.downloads);
         }
@@ -2441,6 +2481,10 @@ impl BrowserApp {
     fn switch_tab(&mut self, id: u64) {
         if !self.tabs.iter().any(|t| t.id == id) {
             return;
+        }
+        if self.active_tab_id != id && self.web_fullscreen {
+            self.web_fullscreen = false;
+            self.window.set_fullscreen(None);
         }
         let now = self.now_secs();
         if let Some(prev) = self.active_tab_mut() {
@@ -3839,6 +3883,10 @@ impl BrowserApp {
             }
             ShortcutAction::ToggleFullscreen => {
                 let is_fs = self.window.fullscreen().is_some();
+                if is_fs && self.web_fullscreen {
+                    self.web_fullscreen = false;
+                    self.relayout();
+                }
                 self.window
                     .set_fullscreen(if is_fs { None } else { Some(Fullscreen::Borderless(None)) });
             }
@@ -4240,6 +4288,27 @@ impl BrowserApp {
                 self.push_popover_state();
                 if self.popover_kind == PopoverKind::Omnibox {
                     webview_ext::focus_webview(&self.chrome_webview);
+                }
+            }
+            BrowserEvent::FullscreenChanged { tab_id, fullscreen } => {
+                if tab_id == self.active_tab_id {
+                    self.web_fullscreen = fullscreen;
+                    if fullscreen {
+                        self.close_chrome_popovers();
+                    }
+                    self.window.set_fullscreen(if fullscreen {
+                        Some(Fullscreen::Borderless(None))
+                    } else {
+                        None
+                    });
+                    self.relayout();
+                    if fullscreen {
+                        if let Some(wv) = self.active_tab().and_then(|t| t.webview.as_ref()) {
+                            webview_ext::bring_webview_to_front(wv);
+                            webview_ext::focus_webview(wv);
+                        }
+                    }
+                    self.push_ui_state();
                 }
             }
             BrowserEvent::ContentFocused => {
@@ -4905,6 +4974,7 @@ fn main() -> wry::Result<()> {
         internal_ready: false,
         smoke_test,
         is_minimized: false,
+        web_fullscreen: false,
         ui_dirty: false,
         last_ui_push: Instant::now(),
         last_chrome_hash: 0,

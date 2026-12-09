@@ -432,11 +432,12 @@ static TRACKING_PARAMS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     ])
 });
 
-fn is_youtube_host(host: &str) -> bool {
-    host == "youtube.com"
-        || host.ends_with(".youtube.com")
-        || host == "youtube-nocookie.com"
-        || host.ends_with(".youtube-nocookie.com")
+pub fn is_youtube_host(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    h == "youtube.com"
+        || h.ends_with(".youtube.com")
+        || h == "youtube-nocookie.com"
+        || h.ends_with(".youtube-nocookie.com")
 }
 
 fn match_youtube_or_ad_path(req_host: &str, parsed: &Url) -> Option<String> {
@@ -491,6 +492,59 @@ pub fn is_youtube_silent_ad_endpoint(raw_url: &str) -> bool {
             || path.starts_with("/get_midroll_info")
             || path.starts_with("/pcs/activeview")
             || path.contains("/player/ad_break"))
+}
+
+pub fn is_youtube_or_ad_stub_target(raw_url: &str, top_host: Option<&str>) -> bool {
+    if is_youtube_silent_ad_endpoint(raw_url) {
+        return true;
+    }
+    let Ok(parsed) = Url::parse(raw_url) else {
+        return false;
+    };
+    let req_host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    if match_host_in_set(&req_host, &YOUTUBE_AD_DOMAINS).is_some() {
+        return true;
+    }
+    top_host.is_some_and(is_youtube_host)
+        && req_host != "googlevideo.com"
+        && !req_host.ends_with(".googlevideo.com")
+}
+
+static ANTIBOT_CHALLENGE_DOMAINS: &[&str] = &[
+    "challenges.cloudflare.com",
+    "turnstile.com",
+    "hcaptcha.com",
+    "recaptcha.net",
+    "ddos-guard.net",
+    "arkoselabs.com",
+    "funcaptcha.com",
+    "geetest.com",
+];
+
+pub fn is_antibot_challenge_host(host: &str) -> bool {
+    let norm = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if norm.is_empty() {
+        return false;
+    }
+    ANTIBOT_CHALLENGE_DOMAINS
+        .iter()
+        .any(|d| norm == *d || (norm.ends_with(d) && norm.as_bytes().get(norm.len() - d.len() - 1) == Some(&b'.')))
+}
+
+pub fn origin_only_referer(raw_referer: &str) -> Option<String> {
+    let parsed = Url::parse(raw_referer.trim()).ok()?;
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let mut out = format!("{scheme}://{host}");
+    if let Some(port) = parsed.port() {
+        out.push(':');
+        out.push_str(&port.to_string());
+    }
+    out.push('/');
+    Some(out)
 }
 
 static DANGEROUS_EXTENSIONS: &[&str] = &[
@@ -1298,5 +1352,33 @@ mod tests {
         assert!(should_block_resource("https://exemplo.com/app.js", Some("exemplo.com"), &cfg).is_none());
         assert!(is_same_site("WWW.YouTube.com", "m.youtube.com."));
         assert!(!is_same_site("rr2---sn.googlevideo.com", "www.youtube.com"));
+
+        assert!(is_youtube_or_ad_stub_target(
+            "https://imasdk.googleapis.com/js/sdkloader/ima3.js",
+            Some("www.youtube.com")
+        ));
+        assert!(is_youtube_or_ad_stub_target(
+            "https://googleads.g.doubleclick.net/pagead/id",
+            Some("www.youtube.com")
+        ));
+        assert!(!is_youtube_or_ad_stub_target(
+            "https://rr2---sn.googlevideo.com/videoplayback?expire=1&oad=1",
+            Some("www.youtube.com")
+        ));
+
+        assert!(is_antibot_challenge_host("challenges.cloudflare.com"));
+        assert!(is_antibot_challenge_host("newassets.hcaptcha.com"));
+        assert!(!is_antibot_challenge_host("evil-hcaptcha.com"));
+        assert!(!is_antibot_challenge_host("sharemania.us"));
+
+        assert_eq!(
+            origin_only_referer("https://sharemania.us/threads/music.123/?page=2#top").as_deref(),
+            Some("https://sharemania.us/")
+        );
+        assert_eq!(
+            origin_only_referer("http://127.0.0.1:8080/path/test").as_deref(),
+            Some("http://127.0.0.1:8080/")
+        );
+        assert_eq!(origin_only_referer("obstruct://home"), None);
     }
 }

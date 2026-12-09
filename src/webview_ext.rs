@@ -187,6 +187,10 @@ pub enum BrowserEvent {
     PanelLoaded,
     PopoverLoaded,
     ContentFocused,
+    FullscreenChanged {
+        tab_id: u64,
+        fullscreen: bool,
+    },
     ExtensionInstallFinished {
         ext_id: String,
         result: Result<crate::state::ExtensionRecord, String>,
@@ -236,6 +240,7 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
             .unwrap_or_else(|| "pt-BR".into())
     };
     let session_seed = if is_private { 3 } else { 1 };
+    let js_net_fallback = !cfg!(target_os = "windows");
 
     format!(
         r#"(function() {{
@@ -250,6 +255,7 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
       blockAllCookies: {block_all_cookies},
       blockWebrtc: {block_webrtc},
       cosmetic: {cosmetic},
+      jsNetFallback: {js_net_fallback},
       focusRing: {focus_ring},
       caret: {caret},
       pausedHosts: {paused_json},
@@ -270,64 +276,18 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
       }} catch (_) {{ return false; }}
     }})();
 
-    if (FLAGS.cosmetic && !isPausedHost && isYoutubeHost) {{
-      const pruneYtPayload = (root) => {{
-        if (!root || typeof root !== 'object') return root;
-        const cleanObj = (o) => {{
-          if (!o || typeof o !== 'object') return;
-          if ('adPlacements' in o) delete o.adPlacements;
-          if ('playerAds' in o) delete o.playerAds;
-          if ('adSlots' in o) delete o.adSlots;
-          if ('adBreakHeartbeatParams' in o) delete o.adBreakHeartbeatParams;
-        }};
-        if (Array.isArray(root)) {{
-          if (root.length <= 16) {{
-            for (const item of root) {{
-              if (item && typeof item === 'object') {{
-                cleanObj(item);
-                if (item.playerResponse) cleanObj(item.playerResponse);
-                if (item.response) cleanObj(item.response);
-              }}
-            }}
-          }}
-          return root;
+    const pruneYtInitial = () => {{
+      if (!FLAGS.cosmetic || isPausedHost || !isYoutubeHost) return;
+      try {{
+        const pr = window.ytInitialPlayerResponse;
+        if (pr && typeof pr === 'object') {{
+          if ('adPlacements' in pr) delete pr.adPlacements;
+          if ('playerAds' in pr) delete pr.playerAds;
+          if ('adSlots' in pr) delete pr.adSlots;
         }}
-        cleanObj(root);
-        if (root.playerResponse) cleanObj(root.playerResponse);
-        if (root.response) cleanObj(root.response);
-        return root;
-      }};
-
-      try {{
-        let cachedPlayerResp = undefined;
-        if (typeof window.ytInitialPlayerResponse === 'object' && window.ytInitialPlayerResponse) {{
-          cachedPlayerResp = pruneYtPayload(window.ytInitialPlayerResponse);
-        }}
-        Object.defineProperty(window, 'ytInitialPlayerResponse', {{
-          configurable: true,
-          get() {{ return cachedPlayerResp; }},
-          set(val) {{ cachedPlayerResp = pruneYtPayload(val); }}
-        }});
       }} catch (_) {{}}
-
-      try {{
-        const origJsonParse = JSON.parse;
-        JSON.parse = function(text, reviver) {{
-          const parsed = origJsonParse.call(this, text, reviver);
-          if (typeof text === 'string' && text.length > 512 && parsed && typeof parsed === 'object') {{
-            pruneYtPayload(parsed);
-          }}
-          return parsed;
-        }};
-      }} catch (_) {{}}
-
-      try {{
-        const origRespJson = Response.prototype.json;
-        Response.prototype.json = function() {{
-          return origRespJson.apply(this, arguments).then((res) => pruneYtPayload(res));
-        }};
-      }} catch (_) {{}}
-    }}
+    }};
+    pruneYtInitial();
 
     if (FLAGS.sendDnt) {{
       try {{
@@ -355,13 +315,44 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
 
     if (FLAGS.blockWebrtc) {{
       try {{
-        const blockedRtc = function() {{
-          throw new DOMException('WebRTC disabled by Obstruct Privacy Shield', 'NotAllowedError');
+        const rejectRtc = () => Promise.reject(new DOMException('WebRTC disabled by Obstruct Privacy Shield', 'NotAllowedError'));
+        const SafeRtcPeerConnection = function() {{
+          this.localDescription = null;
+          this.currentLocalDescription = null;
+          this.pendingLocalDescription = null;
+          this.remoteDescription = null;
+          this.currentRemoteDescription = null;
+          this.pendingRemoteDescription = null;
+          this.signalingState = 'closed';
+          this.iceGatheringState = 'complete';
+          this.iceConnectionState = 'closed';
+          this.connectionState = 'closed';
+          this.onicecandidate = null;
+          this.oniceconnectionstatechange = null;
+          this.onsignalingstatechange = null;
+          this.ondatachannel = null;
         }};
+        SafeRtcPeerConnection.prototype = {{
+          createOffer: rejectRtc,
+          createAnswer: rejectRtc,
+          setLocalDescription: rejectRtc,
+          setRemoteDescription: rejectRtc,
+          addIceCandidate: rejectRtc,
+          createDataChannel: () => ({{ close: () => {{}}, send: () => {{}}, readyState: 'closed' }}),
+          getStats: () => Promise.resolve(new Map()),
+          getSenders: () => [],
+          getReceivers: () => [],
+          getTransceivers: () => [],
+          addEventListener: () => {{}},
+          removeEventListener: () => {{}},
+          dispatchEvent: () => false,
+          close: () => {{}}
+        }};
+        SafeRtcPeerConnection.generateCertificate = rejectRtc;
         for (const k of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection', 'RTCIceGatherer']) {{
           if (k in window) {{
             try {{
-              Object.defineProperty(window, k, {{ value: blockedRtc, configurable: true, writable: false }});
+              Object.defineProperty(window, k, {{ value: SafeRtcPeerConnection, configurable: true, writable: false }});
             }} catch (_) {{}}
           }}
         }}
@@ -385,35 +376,10 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
         CanvasRenderingContext2D.prototype.getImageData = function(sx, sy, sw, sh) {{
           const img = origGetImageData.apply(this, arguments);
           if (img && img.data && img.data.length > 4) {{
-            img.data[0] = img.data[0] ^ FLAGS.seed;
+            img.data[0] = (img.data[0] & 0xfe) | (FLAGS.seed & 1);
           }}
           return img;
         }};
-        const origToDataUrl = HTMLCanvasElement.prototype.toDataURL;
-        HTMLCanvasElement.prototype.toDataURL = function() {{
-          try {{
-            const ctx = this.getContext('2d');
-            if (ctx && this.width > 0 && this.height > 0) {{
-              const p = origGetImageData.call(ctx, 0, 0, 1, 1);
-              p.data[0] = p.data[0] ^ FLAGS.seed;
-              ctx.putImageData(p, 0, 0);
-            }}
-          }} catch (_) {{}}
-          return origToDataUrl.apply(this, arguments);
-        }};
-        if (window.WebGLRenderingContext) {{
-          const origGetParam = WebGLRenderingContext.prototype.getParameter;
-          WebGLRenderingContext.prototype.getParameter = function(p) {{
-            if (p === 37445) return 'Obstruct Generic GPU';
-            if (p === 37446) return 'Obstruct Angle Graphics';
-            return origGetParam.apply(this, arguments);
-          }};
-        }}
-        if ('connection' in navigator && navigator.connection) {{
-          try {{
-            Object.defineProperty(Navigator.prototype, 'connection', {{ get: () => undefined, configurable: true }});
-          }} catch (_) {{}}
-        }}
         if (window.AudioBuffer && AudioBuffer.prototype.getChannelData) {{
           const touchedAudio = new WeakSet();
           const origChan = AudioBuffer.prototype.getChannelData;
@@ -518,6 +484,7 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
           Object.defineProperty(HTMLAnchorElement.prototype, 'ping', {{ get: () => '', set: () => {{}}, configurable: true }});
         }}
       }} catch (_) {{}}
+      if (FLAGS.jsNetFallback) {{
       const matchBlockedJsUrl = (raw) => {{
         try {{
           const s = String(raw || '');
@@ -619,10 +586,12 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
           }};
         }}
       }} catch (_) {{}}
+      }}
     }}
 
     if (FLAGS.cosmetic && !isPausedHost && isYoutubeHost) {{
       window.addEventListener('yt-navigate-finish', () => {{
+        pruneYtInitial();
         applyDomStyles();
         attachYtPlayerGuard();
       }});
@@ -728,8 +697,9 @@ mod platform {
     use webview2_com::{
         AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
         BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
-        CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
-        FaviconChangedEventHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
+        ContainsFullScreenElementChangedEventHandler, CoreWebView2EnvironmentOptions,
+        CreateCoreWebView2EnvironmentCompletedHandler, FaviconChangedEventHandler,
+        FocusChangedEventHandler, HistoryChangedEventHandler,
         IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
         LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
         ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
@@ -1439,14 +1409,46 @@ pub fn configure_tab_webview(
                         security::should_block_resource(&req_uri, top_host.as_deref(), &eval_cfg)
                     {
                         drop(snap);
-                        let resp_res = if security::is_youtube_silent_ad_endpoint(&req_uri) {
-                            let stream = SHCreateMemStream(Some(b"{}"));
-                            env_res.CreateWebResourceResponse(
-                                stream.as_ref(),
-                                200,
-                                w!("OK"),
-                                w!("Content-Type: application/json\r\nAccess-Control-Allow-Origin: *"),
-                            )
+                        let resp_res = if security::is_youtube_or_ad_stub_target(&req_uri, top_host.as_deref()) {
+                            let (status, reason, ctype, body): (i32, _, _, Option<&[u8]>) =
+                                if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT {
+                                    (
+                                        200,
+                                        w!("OK"),
+                                        w!("Content-Type: application/javascript; charset=utf-8\r\nAccess-Control-Allow-Origin: *"),
+                                        Some(b"/* */window.google_ad_status=1;"),
+                                    )
+                                } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE {
+                                    static GIF_1X1: [u8; 43] = [
+                                        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00,
+                                        0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0x21,
+                                        0xf9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00,
+                                        0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44,
+                                        0x01, 0x00, 0x3b,
+                                    ];
+                                    (
+                                        200,
+                                        w!("OK"),
+                                        w!("Content-Type: image/gif\r\nAccess-Control-Allow-Origin: *"),
+                                        Some(GIF_1X1.as_slice()),
+                                    )
+                                } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET {
+                                    (
+                                        200,
+                                        w!("OK"),
+                                        w!("Content-Type: text/css; charset=utf-8\r\nAccess-Control-Allow-Origin: *"),
+                                        None,
+                                    )
+                                } else {
+                                    (
+                                        200,
+                                        w!("OK"),
+                                        w!("Content-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *"),
+                                        Some(b"{}"),
+                                    )
+                                };
+                            let stream = body.and_then(|bytes| SHCreateMemStream(Some(bytes)));
+                            env_res.CreateWebResourceResponse(stream.as_ref(), status, reason, ctype)
                         } else {
                             env_res.CreateWebResourceResponse(
                                 None,
@@ -1486,20 +1488,27 @@ pub fn configure_tab_webview(
                     let strip_cookie_all = !site_paused && cookie_policy == CookiePolicy::BlockAll;
                     let need_third_party_check = !site_paused
                         && (strict_referrer || cookie_policy == CookiePolicy::BlockThirdParty);
-                    let is_third = if need_third_party_check {
+                    let (is_third, is_challenge_host) = if need_third_party_check {
                         let req_host = security::extract_host(&req_uri);
-                        match (req_host.as_deref(), top_host.as_deref()) {
+                        let third = match (req_host.as_deref(), top_host.as_deref()) {
                             (Some(rh), Some(th)) => !security::is_same_site(rh, th),
                             _ => false,
-                        }
+                        };
+                        let chall = req_host
+                            .as_deref()
+                            .is_some_and(security::is_antibot_challenge_host);
+                        (third, chall)
                     } else {
-                        false
+                        (false, false)
                     };
-                    let strip_ref = !site_paused && strict_referrer && is_third;
-                    let strip_cookie =
-                        strip_cookie_all || (!site_paused && cookie_policy == CookiePolicy::BlockThirdParty && is_third);
+                    let sanitize_ref = !site_paused && strict_referrer && is_third;
+                    let strip_cookie = strip_cookie_all
+                        || (!site_paused
+                            && cookie_policy == CookiePolicy::BlockThirdParty
+                            && is_third
+                            && !is_challenge_host);
 
-                    if !is_media_or_static || strip_ref || strip_cookie {
+                    if !is_media_or_static || sanitize_ref || strip_cookie {
                         if let Ok(headers) = req.Headers() {
                             if !is_media_or_static {
                                 if send_dnt {
@@ -1510,16 +1519,7 @@ pub fn configure_tab_webview(
                                     let accept_lang = HSTRING::from(lang);
                                     let _ = headers.SetHeader(w!("Accept-Language"), &accept_lang);
                                 }
-                                for hdr in [
-                                    w!("X-Client-Data"),
-                                    w!("Save-Data"),
-                                    w!("Sec-CH-UA-Full-Version"),
-                                    w!("Sec-CH-UA-Full-Version-List"),
-                                    w!("Sec-CH-UA-Platform-Version"),
-                                    w!("Sec-CH-UA-Model"),
-                                    w!("Sec-CH-UA-Arch"),
-                                    w!("Sec-CH-UA-Bitness"),
-                                ] {
+                                for hdr in [w!("X-Client-Data"), w!("Save-Data")] {
                                     let _ = headers.RemoveHeader(hdr);
                                 }
                                 if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
@@ -1536,8 +1536,17 @@ pub fn configure_tab_webview(
                                     }
                                 }
                             }
-                            if strip_ref {
-                                let _ = headers.RemoveHeader(w!("Referer"));
+                            if sanitize_ref {
+                                let mut ref_ptr = PWSTR::null();
+                                if headers.GetHeader(w!("Referer"), &mut ref_ptr).is_ok() {
+                                    let raw_ref = take_pwstr(ref_ptr);
+                                    if let Some(orig) = security::origin_only_referer(&raw_ref) {
+                                        let h_orig = HSTRING::from(orig);
+                                        let _ = headers.SetHeader(w!("Referer"), &h_orig);
+                                    } else {
+                                        let _ = headers.RemoveHeader(w!("Referer"));
+                                    }
+                                }
                             }
                             if strip_cookie {
                                 let _ = headers.RemoveHeader(w!("Cookie"));
@@ -1730,6 +1739,26 @@ pub fn configure_tab_webview(
                     Ok(())
                 })),
                 &mut tok2,
+            );
+        }
+
+        // HTML5 element / video fullscreen state sync
+        {
+            let mut tok_fs = 0i64;
+            let proxy_fs = proxy.clone();
+            let _ = icore.add_ContainsFullScreenElementChanged(
+                &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |wv, _| {
+                    let Some(wv) = wv else { return Ok(()) };
+                    let mut fs = BOOL::default();
+                    if wv.ContainsFullScreenElement(&mut fs).is_ok() {
+                        let _ = proxy_fs.send_event(BrowserEvent::FullscreenChanged {
+                            tab_id,
+                            fullscreen: fs.as_bool(),
+                        });
+                    }
+                    Ok(())
+                })),
+                &mut tok_fs,
             );
         }
     }
@@ -2203,6 +2232,24 @@ mod platform {
                 is_muted: wv.is_muted(),
             });
         });
+
+        let proxy_enter_fs = proxy.clone();
+        wk.connect_enter_fullscreen(move |_| {
+            let _ = proxy_enter_fs.send_event(BrowserEvent::FullscreenChanged {
+                tab_id,
+                fullscreen: true,
+            });
+            false
+        });
+
+        let proxy_leave_fs = proxy.clone();
+        wk.connect_leave_fullscreen(move |_| {
+            let _ = proxy_leave_fs.send_event(BrowserEvent::FullscreenChanged {
+                tab_id,
+                fullscreen: false,
+            });
+            false
+        });
     }
 
     fn map_gdk_shortcut(
@@ -2296,6 +2343,8 @@ mod tests {
         assert!(js.contains("blockWebrtc: true"));
         assert!(js.contains("RTCPeerConnection"));
         assert!(js.contains("HTMLAnchorElement"));
+        assert!(!js.contains("Obstruct Generic GPU"));
+        assert!(!js.contains("navigator.connection"));
 
         policy.block_webrtc_js = false;
         let js_no_webrtc = build_protection_init_script(&policy, false);
