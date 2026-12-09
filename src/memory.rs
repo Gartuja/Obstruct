@@ -82,6 +82,26 @@ mod imp {
         }
     }
 
+    pub fn trim_excess_working_sets(threshold_mb: u64) {
+        let self_pid = std::process::id();
+        let threshold_bytes = threshold_mb.saturating_mul(1024 * 1024);
+        for pid in collect_tree_pids() {
+            if pid != self_pid && query_process_private_bytes(pid) <= threshold_bytes {
+                continue;
+            }
+            unsafe {
+                if let Ok(handle) = OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA,
+                    false,
+                    pid,
+                ) {
+                    let _ = EmptyWorkingSet(handle);
+                    let _ = CloseHandle(handle);
+                }
+            }
+        }
+    }
+
     pub fn enable_host_timer_efficiency() {
         unsafe {
             let state = PROCESS_POWER_THROTTLING_STATE {
@@ -279,11 +299,12 @@ mod imp {
     }
 
     pub fn trim_tree_working_sets() {}
+    pub fn trim_excess_working_sets(_threshold_mb: u64) {}
     pub fn enable_host_timer_efficiency() {}
     pub fn set_tree_eco_qos(_enabled: bool) {}
 }
 
 pub use imp::{
     enable_host_timer_efficiency, measure_browser_tree_ram_mb, measure_total_system_ram_mb,
-    set_tree_eco_qos, trim_tree_working_sets,
+    set_tree_eco_qos, trim_excess_working_sets, trim_tree_working_sets,
 };

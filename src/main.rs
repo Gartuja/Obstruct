@@ -563,6 +563,7 @@ impl BrowserApp {
     }
 
     fn close_floating_overlays(&mut self) {
+        let was_omni = self.popover_kind == PopoverKind::Omnibox;
         if self.popover_kind != PopoverKind::None
             || self.popover_webview.is_some()
             || self.ext_popup_webview.is_some()
@@ -575,6 +576,11 @@ impl BrowserApp {
             self.omni_popup_sel = -1;
             self.last_popover_hash = 0;
             self.ui_dirty = true;
+            if was_omni && self.chrome_ready {
+                let _ = self
+                    .chrome_webview
+                    .evaluate_script("window.__OBSTRUCT_CLOSE_OMNI__ && window.__OBSTRUCT_CLOSE_OMNI__(false);");
+            }
         }
     }
 
@@ -1514,14 +1520,14 @@ impl BrowserApp {
                     if tab.id == active_id {
                         webview_ext::resume_webview(wv);
                         webview_ext::set_webview_muted(wv, tab.is_muted);
-                        self.set_webview_low_mem(wv, false);
+                        self.set_webview_low_mem(wv, self.ram_mb > 340);
                         let _ = wv.set_visible(true);
                     } else {
                         let _ = wv.set_visible(false);
                         if !tab.url.starts_with("obstruct://")
                             && (tab.is_playing_audio || webview_ext::is_webview_playing_audio(wv))
                         {
-                            self.set_webview_low_mem(wv, false);
+                            self.set_webview_low_mem(wv, self.ram_mb > 340);
                         } else {
                             if tab.url.starts_with("obstruct://") {
                                 webview_ext::set_webview_muted(wv, true);
@@ -1541,6 +1547,8 @@ impl BrowserApp {
             });
             if !any_playing_audio {
                 memory::trim_tree_working_sets();
+            } else {
+                memory::trim_excess_working_sets(150);
             }
         }
         if let Some(pv) = &self.popover_webview {
@@ -2603,6 +2611,9 @@ impl BrowserApp {
 
     fn handle_tick(&mut self) {
         self.tick_count = self.tick_count.wrapping_add(1);
+        if !self.is_minimized {
+            self.ram_mb = memory::measure_browser_tree_ram_mb();
+        }
         let any_playing_audio = self.tabs.iter().any(|t| {
             !t.url.starts_with("obstruct://")
                 && (t.is_playing_audio
@@ -2610,13 +2621,18 @@ impl BrowserApp {
                         .as_ref()
                         .is_some_and(webview_ext::is_webview_playing_audio))
         });
-        if (self.is_minimized && self.tick_count % 3 == 0)
-            || (!any_playing_audio && self.tick_count % 12 == 0)
-        {
+        if (self.is_minimized || !any_playing_audio) && self.tick_count % 3 == 0 {
             memory::trim_tree_working_sets();
-        }
-        if !self.is_minimized {
-            self.ram_mb = memory::measure_browser_tree_ram_mb();
+        } else if any_playing_audio && self.tick_count % 4 == 0 {
+            let low_mem = self.ram_mb > 340;
+            for tab in &self.tabs {
+                if tab.id == self.active_tab_id {
+                    if let Some(wv) = &tab.webview {
+                        self.set_webview_low_mem(wv, low_mem);
+                    }
+                }
+            }
+            memory::trim_excess_working_sets(150);
         }
 
         // Check clipboard copy confirmation (only while Obstruct window has focus)
@@ -2866,6 +2882,11 @@ impl BrowserApp {
             }
             UiCommand::PickSearchQuery { query } => {
                 let id = self.active_tab_id;
+                if self.chrome_ready {
+                    let _ = self
+                        .chrome_webview
+                        .evaluate_script("window.__OBSTRUCT_CLOSE_OMNI__ && window.__OBSTRUCT_CLOSE_OMNI__(true);");
+                }
                 self.close_chrome_popovers();
                 self.navigate_tab(id, &query);
             }
@@ -4195,6 +4216,7 @@ impl BrowserApp {
                 }
                 self.chrome_ready = true;
                 self.last_chrome_hash = 0;
+                self.set_webview_low_mem(&self.chrome_webview, true);
                 self.relayout();
                 self.push_ui_state();
             }
@@ -4221,6 +4243,11 @@ impl BrowserApp {
                 }
             }
             BrowserEvent::ContentFocused => {
+                if self.chrome_ready {
+                    let _ = self
+                        .chrome_webview
+                        .evaluate_script("window.__OBSTRUCT_CLOSE_OMNI__ && window.__OBSTRUCT_CLOSE_OMNI__(true);");
+                }
                 if self.popover_kind != PopoverKind::None || self.drawer_open {
                     self.close_chrome_popovers();
                     self.relayout();
@@ -4651,7 +4678,7 @@ fn main() -> wry::Result<()> {
             WryTheme::Light
         };
         let mut browser_args = format!(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeShopping,msEdgeFollowableWebsites,msEdgeCollections,msEdgeSidePane,msEdgeWorkspaces,msEdgeWallet,msEdgeAutofillEnableSaveCard,msEdgeMiniMenu,msEdgeReadingView,InterestCohort,Floc,PrivacySandboxAdsAPIs,BrowsingTopics,Fledge,AttributionReportingCrossAppWeb,ProtectedAudiences,Reporting,NetworkErrorLogging,FirstPartySets,RelatedWebsiteSets,OptimizationHints,OptimizationHintsFetching,NavigationPredictor,SpeculativeServiceWorkerStartOnQueryInput,LoadingPredictor,NetworkTimeServiceQuerying,MediaRouter,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,HeavyAdIntervention,AutofillServerCommunication,MetricsReporting,TranslateUI --enable-features=QuickIntensiveWakeUpThrottlingAfterLoading --disk-cache-size=67108864 --media-cache-size=33554432 --num-raster-threads=1 --disable-background-networking --disable-component-update --disable-client-side-phishing-detection --disable-sync --disable-breakpad --disable-domain-reliability --no-pings --renderer-process-limit=2 --js-flags=--optimize-for-size --webrtc-ip-handling-policy={} --process-per-site",
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeShopping,msEdgeFollowableWebsites,msEdgeCollections,msEdgeSidePane,msEdgeWorkspaces,msEdgeWallet,msEdgeAutofillEnableSaveCard,msEdgeMiniMenu,msEdgeReadingView,HardwareMediaKeyHandling,WebBluetooth,WebUSB,WebSerial,WebHID,WebXR,Payments,SharedStorageAPI,FencedFrames,InterestCohort,Floc,PrivacySandboxAdsAPIs,BrowsingTopics,Fledge,AttributionReportingCrossAppWeb,ProtectedAudiences,Reporting,NetworkErrorLogging,FirstPartySets,RelatedWebsiteSets,OptimizationHints,OptimizationHintsFetching,NavigationPredictor,SpeculativeServiceWorkerStartOnQueryInput,LoadingPredictor,NetworkTimeServiceQuerying,MediaRouter,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,HeavyAdIntervention,AutofillServerCommunication,MetricsReporting,TranslateUI --enable-features=QuickIntensiveWakeUpThrottlingAfterLoading --disk-cache-size=20971520 --media-cache-size=16777216 --num-raster-threads=1 --disable-background-networking --disable-component-update --disable-client-side-phishing-detection --disable-sync --disable-breakpad --disable-domain-reliability --no-pings --renderer-process-limit=2 --js-flags=--optimize-for-size,--max-old-space-size=192 --webrtc-ip-handling-policy={} --process-per-site",
             store.settings.webrtc_policy.flag_value()
         );
         if !store.settings.speech_recognition_local {

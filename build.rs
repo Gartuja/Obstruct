@@ -7,7 +7,7 @@ fn main() {
             let mut res = tauri_winres::WindowsResource::new();
             res.set_icon("assets/obstruct.ico")
                 .set("ProductName", "Obstruct")
-                .set("FileDescription", "Obstruct — Navegador Seguro, Leve e Simples")
+                .set("FileDescription", "Obstruct")
                 .set("LegalCopyright", "Obstruct");
             if let Err(e) = res.compile() {
                 println!("cargo:warning=Falha ao compilar recurso de icone Windows: {e}");

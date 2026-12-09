@@ -414,7 +414,7 @@
         <h3>Atualizações do Obstruct (GitHub Releases)</h3>
         <div class="setting-row" style="flex-wrap:wrap">
           <div style="flex:1;min-width:220px">
-            <div class="setting-name">Versão instalada: v${esc(u.current_version || '0.9.3')} ${u.is_portable ? '<span class="ext-badge">Portátil</span>' : '<span class="ext-badge">Instalado</span>'}</div>
+            <div class="setting-name">Versão instalada: v${esc(u.current_version || '0.9.4')} ${u.is_portable ? '<span class="ext-badge">Portátil</span>' : '<span class="ext-badge">Instalado</span>'}</div>
             <div class="setting-desc">${esc(u.error || u.progress_msg || 'Busca diretamente nas releases oficiais do GitHub (Gartuja/Obstruct).')}</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -1227,7 +1227,7 @@
       const engineName = { duckduckgo:'DuckDuckGo', startpage:'Startpage', brave:'Brave Search', qwant:'Qwant', google:'Google' }[s.search_engine] || 'DuckDuckGo';
       app.innerHTML = `
         <div class="hero">
-          <div class="hero-logo" title="Clique para animar o Ouroboros" onclick="playOuroAnim(this)">
+          <div class="hero-logo" onclick="playOuroAnim(this)">
             <div class="ouro-base">${LOGO_SVG}</div>
             ${OURO_FX_SVG}
           </div>
@@ -1237,7 +1237,7 @@
         </div>
         <div class="search-wrap">
           <form class="search-box" onsubmit="event.preventDefault(); const picked=(NT_SEL>=0 && NT_ITEMS[NT_SEL])?NT_ITEMS[NT_SEL]:document.getElementById('nt-q').value.trim(); if(picked){ NT_QUERY=picked; closeNtDropdown(); send({cmd:'navigate_active', input:picked}); }">
-            <input id="nt-q" type="text" autocomplete="off" value="${esc(NT_QUERY)}" placeholder="Pesquisar com ${engineName} ou digitar endereço..." oninput="NT_QUERY=this.value; NT_OPEN=true; NT_SEL=-1; renderNtDropdown();" onfocus="openNtDropdown()" onblur="setTimeout(closeNtDropdown, 120)" onkeydown="onNtKey(event)" />
+            <input id="nt-q" type="text" autocomplete="off" value="${esc(NT_QUERY)}" placeholder="Pesquisar com ${engineName} ou digitar endereço..." oninput="NT_QUERY=this.value; NT_SEL=-1; if(NT_OPEN) renderNtDropdown();" onpointerdown="openNtDropdown()" onblur="setTimeout(closeNtDropdown, 120)" onkeydown="onNtKey(event)" />
             <button type="submit" class="search-btn">Ir</button>
           </form>
           <div id="nt-search-dropdown" class="nt-dropdown"></div>

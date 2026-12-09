@@ -453,12 +453,13 @@
 
   document.addEventListener('pointerdown', (e) => {
     if (e.target.closest('.omnibox-wrap') && !e.target.closest('button')) {
-      if (e.target !== omnibox) omnibox.focus();
+      if (document.activeElement !== omnibox) omnibox.focus();
       forceOpenOmniDrop();
       return;
     }
-    if (HAS_POPOVER && !e.target.closest('#btn-downloads, #btn-extensions, .omnibox-wrap')) {
-      closeOmniDrop();
+    closeOmniDrop();
+    if (document.activeElement === omnibox) omnibox.blur();
+    if (HAS_POPOVER && !e.target.closest('#btn-downloads, #btn-extensions')) {
       send({ cmd: 'close_popovers' });
     }
   });
@@ -492,30 +493,17 @@
     renderOmniDropdown();
   }
 
-  omnibox.addEventListener('pointerdown', () => {
-    forceOpenOmniDrop();
-  });
   omnibox.addEventListener('focus', () => {
-    const fresh = !OMNI_FOCUSED || !HAS_POPOVER;
-    OMNI_FOCUSED = true;
-    if (Date.now() - OMNI_OPEN_TS > 120) {
-      OMNI_USER_TYPED = false;
-      OMNI_SEL = -1;
-      LAST_OMNI_SIG = '';
-      OMNI_OPEN_TS = Date.now();
-    }
-    if (fresh) {
+    if (document.activeElement === omnibox && !OMNI_USER_TYPED && Date.now() - OMNI_OPEN_TS > 150) {
       setTimeout(() => {
         if (document.activeElement === omnibox && !OMNI_USER_TYPED) omnibox.select();
       }, 0);
     }
-    renderOmniDropdown();
   });
   omnibox.addEventListener('input', () => {
-    OMNI_FOCUSED = true;
     OMNI_USER_TYPED = true;
     OMNI_SEL = -1;
-    renderOmniDropdown();
+    if (OMNI_FOCUSED) renderOmniDropdown();
   });
   omnibox.addEventListener('blur', () => {
     setTimeout(() => {
@@ -523,6 +511,10 @@
       if (document.activeElement !== omnibox) closeOmniDrop();
     }, 140);
   });
+  window.__OBSTRUCT_CLOSE_OMNI__ = function(blurInput) {
+    closeOmniDrop();
+    if (blurInput && document.activeElement === omnibox) omnibox.blur();
+  };
   window.focusOmnibox = function() { omnibox.focus(); omnibox.select(); };
   window.addEventListener('resize', () => { if (OMNI_FOCUSED) syncOmniOverlay(); });
 
@@ -774,9 +766,9 @@
     SEARCH_HISTORY = Array.isArray(state.search_history) ? state.search_history : [];
     const hadPopover = HAS_POPOVER;
     HAS_POPOVER = !!state.has_open_popover;
-    if (hadPopover && !HAS_POPOVER) {
+    if (!HAS_POPOVER && (hadPopover || (OMNI_FOCUSED && Date.now() - OMNI_OPEN_TS > 350))) {
+      OMNI_FOCUSED = false;
       LAST_OMNI_SIG = '';
-      if (document.activeElement !== omnibox) OMNI_FOCUSED = false;
     }
     document.documentElement.setAttribute('data-theme', state.theme || 'dark');
 
@@ -873,7 +865,7 @@
     document.getElementById('dl-dot').classList.toggle('show', !!state.has_recent_download);
     const extDot = document.getElementById('ext-dot');
     if (extDot) extDot.classList.toggle('show', (state.enabled_extensions_count || 0) > 0 || !!state.ext_install_busy);
-    if (OMNI_FOCUSED) syncOmniOverlay();
+    if (OMNI_FOCUSED && HAS_POPOVER) syncOmniOverlay();
 
     const promptBar = document.getElementById('prompt-bar');
     const promptMsg = document.getElementById('prompt-msg');

@@ -445,6 +445,7 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
           'ytd-promoted-sparkles-text-search-renderer, ytd-display-ad-renderer, ytd-video-masthead-ad-v3-renderer, .ytd-mealbar-promo-renderer',
           'ytd-search-pyv-renderer, ytd-rich-item-renderer:has(ytd-ad-slot-renderer), #player-ads, .ytp-paid-content-overlay',
           '.video-ads.ytp-ad-module, .ytp-ad-module, .ytp-ad-overlay-container, .ytp-ad-text-overlay, .ytp-ad-action-interstitial',
+          '#cinematics, ytd-watch-flexy #cinematics, #cinematics-canvas',
           'tp-yt-paper-dialog:has(ytd-enforcement-message-view-model)'
         ].join(', ') + ' {{ display: none !important; }}';
         root.appendChild(st);
@@ -1146,7 +1147,7 @@ pub fn create_tor_environment(
     socks_addr: &str,
 ) -> Option<ICoreWebView2Environment> {
     let args = format!(
-        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeShopping,msEdgeFollowableWebsites,msEdgeCollections,msEdgeSidePane,msEdgeWorkspaces,msEdgeWallet,InterestCohort,Floc,PrivacySandboxAdsAPIs,BrowsingTopics,Fledge,AttributionReportingCrossAppWeb,ProtectedAudiences,Reporting,NetworkErrorLogging,FirstPartySets,RelatedWebsiteSets,OptimizationHints,OptimizationHintsFetching,NavigationPredictor,LoadingPredictor,MetricsReporting,HeavyAdIntervention,AutofillServerCommunication,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,HttpsUpgrades,AsyncDns,DnsOverHttps,UseDnsHttpsSvcb,EncryptedClientHello --disable-background-networking --disable-component-update --disable-domain-reliability --disable-client-side-phishing-detection --disable-breakpad --disable-sync --no-pings --disk-cache-size=67108864 --media-cache-size=33554432 --num-raster-threads=1 --renderer-process-limit=2 --js-flags=--optimize-for-size --process-per-site --webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=socks5://{socks_addr} --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost\""
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeShopping,msEdgeFollowableWebsites,msEdgeCollections,msEdgeSidePane,msEdgeWorkspaces,msEdgeWallet,HardwareMediaKeyHandling,WebBluetooth,WebUSB,WebSerial,WebHID,WebXR,Payments,SharedStorageAPI,FencedFrames,InterestCohort,Floc,PrivacySandboxAdsAPIs,BrowsingTopics,Fledge,AttributionReportingCrossAppWeb,ProtectedAudiences,Reporting,NetworkErrorLogging,FirstPartySets,RelatedWebsiteSets,OptimizationHints,OptimizationHintsFetching,NavigationPredictor,LoadingPredictor,MetricsReporting,HeavyAdIntervention,AutofillServerCommunication,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,HttpsUpgrades,AsyncDns,DnsOverHttps,UseDnsHttpsSvcb,EncryptedClientHello --disable-background-networking --disable-component-update --disable-domain-reliability --disable-client-side-phishing-detection --disable-breakpad --disable-sync --no-pings --disk-cache-size=20971520 --media-cache-size=16777216 --num-raster-threads=1 --renderer-process-limit=2 --js-flags=--optimize-for-size,--max-old-space-size=192 --process-per-site --webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=socks5://{socks_addr} --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost\""
     );
     let _ = std::fs::create_dir_all(tor_dir);
     let data_dir = HSTRING::from(tor_dir.as_os_str());
@@ -1267,13 +1268,16 @@ pub fn configure_tab_webview(
             let _ = settings.SetIsBuiltInErrorPageEnabled(true);
         }
 
-        // Strict tracking prevention on WebView2 profile
+        // Keep Edge's redundant tracking DB disabled when Obstruct Shield handles blocking in Rust
         if let Ok(wv13) = icore.cast::<ICoreWebView2_13>() {
             if let Ok(profile) = wv13.Profile() {
                 if let Ok(p3) = profile.cast::<ICoreWebView2Profile3>() {
-                    let _ = p3.SetPreferredTrackingPreventionLevel(
-                        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
-                    );
+                    let level = if policy_snap.shield_mode != ShieldMode::Off {
+                        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE
+                    } else {
+                        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED
+                    };
+                    let _ = p3.SetPreferredTrackingPreventionLevel(level);
                 }
                 if let Ok(p6) = profile.cast::<ICoreWebView2Profile6>() {
                     let allow_autofill = if is_private {

@@ -1,10 +1,10 @@
 [package]
 name = "obstruct"
-version = "0.9.3"
+version = "0.9.4"
 edition = "2024"
 build = "build.rs"
 default-run = "obstruct"
-description = "Obstruct — Navegador seguro, leve e simples"
+description = "Obstruct"
 
 [dependencies]
 dirs = "7.0.0"
