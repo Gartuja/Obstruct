@@ -77,7 +77,18 @@
   .vtab {
     display: flex; align-items: center; gap: 7px; height: 32px;
     padding: 0 8px; border-radius: 8px; cursor: pointer; font-size: 12px; color: var(--muted);
+    overflow: hidden; transition: background 0.14s ease, color 0.14s ease;
   }
+  @keyframes vtabIn {
+    from { opacity: 0; transform: translateX(-8px); height: 0; padding-top: 0; padding-bottom: 0; }
+    to { opacity: 1; transform: translateX(0); height: 32px; }
+  }
+  @keyframes vtabOut {
+    from { opacity: 1; transform: translateX(0); height: 32px; }
+    to { opacity: 0; transform: translateX(-8px); height: 0; margin: 0; }
+  }
+  .vtab.vtab-enter { animation: vtabIn 0.16s cubic-bezier(0.2, 0.8, 0.2, 1) forwards; }
+  .vtab.vtab-closing { pointer-events: none; animation: vtabOut 0.15s ease-in forwards; }
   .vtab:hover { background: var(--bg-hover); color: var(--text); }
   .vtab.active { background: var(--bg-active); color: var(--text); font-weight: 500; box-shadow: inset 0 0 0 1px var(--border); }
   .vtab.dimmed { opacity: 0.72; }
@@ -149,10 +160,15 @@
     `;
   }
 
+  let KNOWN_VTAB_IDS = new Set();
+  let HAS_RENDERED_VTABS = false;
+
   function renderVerticalTabs(state) {
     const s = state.settings;
+    const nextIds = new Set(state.tabs.map(t => t.id));
     const rows = state.tabs.map(t => {
       const isAct = t.id === state.active_tab_id;
+      const isNew = HAS_RENDERED_VTABS && !KNOWN_VTAB_IDS.has(t.id);
       const inactiveRing = s.dim_inactive_tabs && (!isAct || t.is_hibernated);
       let ico = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/></svg>';
       if (t.is_tor) ico = '<svg style="color:var(--tor)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/></svg>';
@@ -165,7 +181,7 @@
           </button>`
         : '';
 
-      const closeHtml = s.always_hide_tab_close ? '' : `<button class="vtab-close" title="Fechar" onclick="event.stopPropagation(); send({cmd:'close_tab', id:${t.id}})">×</button>`;
+      const closeHtml = s.always_hide_tab_close ? '' : `<button class="vtab-close" title="Fechar" onclick="event.stopPropagation(); const row=this.closest('.vtab'); if(row && ${state.tabs.length}>1){ row.classList.add('vtab-closing'); setTimeout(()=>send({cmd:'close_tab', id:${t.id}}), 130); } else { send({cmd:'close_tab', id:${t.id}}); }">×</button>`;
       let tip = '';
       if (s.tab_hover_mode === 'card') {
         tip = `${t.title}\n${hostOf(t.url)}`;
@@ -175,9 +191,9 @@
       }
 
       return `
-        <div class="vtab ${isAct ? 'active' : ''} ${inactiveRing ? 'dimmed' : ''}"
+        <div class="vtab ${isAct ? 'active' : ''} ${isNew ? 'vtab-enter' : ''} ${inactiveRing ? 'dimmed' : ''}"
              title="${esc(tip)}"
-             onmousedown="if(event.button===1 && ${!!s.middle_click_close_tab}){ event.preventDefault(); send({cmd:'close_tab', id:${t.id}}); }"
+             onmousedown="if(event.button===1 && ${!!s.middle_click_close_tab}){ event.preventDefault(); if(${state.tabs.length}>1){ this.classList.add('vtab-closing'); setTimeout(()=>send({cmd:'close_tab', id:${t.id}}), 130); } else { send({cmd:'close_tab', id:${t.id}}); } }"
              onclick="if(!event.target.closest('.vtab-close') && !event.target.closest('.vtab-audio')) send({cmd:'switch_tab', id:${t.id}})">
           <span class="vtab-ico ${inactiveRing ? 'inactive-ring' : ''}">${ico}</span>
           <span class="vtab-txt">${esc(t.title || 'Página Inicial')}</span>
@@ -186,6 +202,8 @@
         </div>
       `;
     }).join('');
+    KNOWN_VTAB_IDS = nextIds;
+    HAS_RENDERED_VTABS = true;
 
     return `
       <div class="vtabs">

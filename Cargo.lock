@@ -1521,7 +1521,7 @@ dependencies = [
 
 [[package]]
 name = "obstruct"
-version = "0.9.4"
+version = "0.9.6"
 dependencies = [
  "dirs",
  "flate2",

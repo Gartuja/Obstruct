@@ -1,6 +1,9 @@
 use crate::security::{self, CookiePolicy, ShieldMode};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 
 #[derive(Debug, Clone)]
@@ -30,6 +33,8 @@ pub struct ShieldPolicy {
     pub paused_hosts: HashSet<String>,
     pub site_script_blocks: HashSet<String>,
     pub script_ids: Arc<Mutex<HashMap<u64, String>>>,
+    pub script_sigs: Arc<Mutex<HashMap<u64, u64>>>,
+    pub bg_click_tabs: Arc<Mutex<HashMap<u64, Instant>>>,
 }
 
 impl Default for ShieldPolicy {
@@ -38,7 +43,7 @@ impl Default for ShieldPolicy {
             shield_mode: ShieldMode::Aggressive,
             block_scripts: false,
             block_fingerprinting: true,
-            block_lang_fingerprint: true,
+            block_lang_fingerprint: false,
             send_dnt: true,
             cookie_policy: CookiePolicy::BlockThirdParty,
             filter_br: true,
@@ -60,8 +65,38 @@ impl Default for ShieldPolicy {
             paused_hosts: HashSet::new(),
             site_script_blocks: HashSet::new(),
             script_ids: Arc::new(Mutex::new(HashMap::new())),
+            script_sigs: Arc::new(Mutex::new(HashMap::new())),
+            bg_click_tabs: Arc::new(Mutex::new(HashMap::new())),
         }
     }
+}
+
+fn hash_script_sig(src: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    src.hash(&mut h);
+    h.finish()
+}
+
+pub fn mark_tab_bg_click(policy: &Arc<RwLock<ShieldPolicy>>, tab_id: u64) {
+    if let Ok(p) = policy.read() {
+        if let Ok(mut map) = p.bg_click_tabs.lock() {
+            map.insert(tab_id, Instant::now());
+        }
+    }
+}
+
+pub fn consume_tab_bg_open(policy: &Arc<RwLock<ShieldPolicy>>, tab_id: u64) -> bool {
+    let from_js = policy
+        .read()
+        .ok()
+        .and_then(|p| {
+            p.bg_click_tabs.lock().ok().and_then(|mut map| {
+                let ts = map.remove(&tab_id)?;
+                Some(ts.elapsed() <= Duration::from_millis(1200))
+            })
+        })
+        .unwrap_or(false);
+    from_js || platform::is_bg_modifier_or_middle_down()
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +176,7 @@ pub enum BrowserEvent {
         url: String,
         is_private: bool,
         is_tor: bool,
+        focus: bool,
     },
     PopupBlocked {
         tab_id: u64,
@@ -248,6 +284,57 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
     const proto = (location.protocol || '').toLowerCase();
     if (proto === 'chrome-extension:' || proto === 'extension:') return;
 
+    // Middle-click / Ctrl+click signal so links open in background without leaving the current tab
+    try {{
+      const signalBgOpen = () => {{
+        try {{
+          if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {{
+            window.chrome.webview.postMessage('__obstruct_bg_open__');
+          }} else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.obstructBgClick) {{
+            window.webkit.messageHandlers.obstructBgClick.postMessage('1');
+          }}
+        }} catch (_) {{}}
+      }};
+      const isBgLinkTarget = (ev) => {{
+        const t = ev && ev.target;
+        return !!(t && t.closest && t.closest('a[href], area[href]'));
+      }};
+      document.addEventListener('mousedown', (ev) => {{
+        if (ev.button === 1 && isBgLinkTarget(ev)) signalBgOpen();
+      }}, {{ capture: true, passive: true }});
+      document.addEventListener('auxclick', (ev) => {{
+        if (ev.button === 1 && isBgLinkTarget(ev)) signalBgOpen();
+      }}, {{ capture: true, passive: true }});
+      document.addEventListener('click', (ev) => {{
+        if ((ev.ctrlKey || ev.metaKey) && ev.button === 0 && isBgLinkTarget(ev)) signalBgOpen();
+      }}, {{ capture: true, passive: true }});
+    }} catch (_) {{}}
+
+    const isChallengeCtx = (() => {{
+      try {{
+        const h = (location.hostname || '').toLowerCase();
+        const p = (location.pathname || '').toLowerCase();
+        const q = (location.search || '').toLowerCase();
+        if (
+          h === 'challenges.cloudflare.com' || h.endsWith('.challenges.cloudflare.com') ||
+          h === 'turnstile.com' || h.endsWith('.turnstile.com') ||
+          h === 'cf-assets.com' || h.endsWith('.cf-assets.com') ||
+          h === 'hcaptcha.com' || h.endsWith('.hcaptcha.com') ||
+          h === 'recaptcha.net' || h.endsWith('.recaptcha.net') ||
+          h === 'ddos-guard.net' || h.endsWith('.ddos-guard.net') ||
+          h === 'arkoselabs.com' || h.endsWith('.arkoselabs.com') ||
+          h === 'funcaptcha.com' || h.endsWith('.funcaptcha.com') ||
+          h === 'geetest.com' || h.endsWith('.geetest.com') ||
+          h === 'datadome.co' || h.endsWith('.datadome.co') ||
+          h === 'captcha-delivery.com' || h.endsWith('.captcha-delivery.com')
+        ) return true;
+        if (p.includes('/cdn-cgi/challenge-platform') || p.includes('/cdn-cgi/l/chk_') || q.includes('__cf_chl_')) return true;
+        if ((h === 'www.google.com' || h === 'google.com' || h === 'www.gstatic.com') && p.includes('/recaptcha/')) return true;
+      }} catch (_) {{}}
+      return false;
+    }})();
+    if (isChallengeCtx) return;
+
     const FLAGS = {{
       antiFp: {anti_fp},
       langFp: {lang_fp},
@@ -316,83 +403,17 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
     if (FLAGS.blockWebrtc) {{
       try {{
         const rejectRtc = () => Promise.reject(new DOMException('WebRTC disabled by Obstruct Privacy Shield', 'NotAllowedError'));
-        const SafeRtcPeerConnection = function() {{
-          this.localDescription = null;
-          this.currentLocalDescription = null;
-          this.pendingLocalDescription = null;
-          this.remoteDescription = null;
-          this.currentRemoteDescription = null;
-          this.pendingRemoteDescription = null;
-          this.signalingState = 'closed';
-          this.iceGatheringState = 'complete';
-          this.iceConnectionState = 'closed';
-          this.connectionState = 'closed';
-          this.onicecandidate = null;
-          this.oniceconnectionstatechange = null;
-          this.onsignalingstatechange = null;
-          this.ondatachannel = null;
-        }};
-        SafeRtcPeerConnection.prototype = {{
-          createOffer: rejectRtc,
-          createAnswer: rejectRtc,
-          setLocalDescription: rejectRtc,
-          setRemoteDescription: rejectRtc,
-          addIceCandidate: rejectRtc,
-          createDataChannel: () => ({{ close: () => {{}}, send: () => {{}}, readyState: 'closed' }}),
-          getStats: () => Promise.resolve(new Map()),
-          getSenders: () => [],
-          getReceivers: () => [],
-          getTransceivers: () => [],
-          addEventListener: () => {{}},
-          removeEventListener: () => {{}},
-          dispatchEvent: () => false,
-          close: () => {{}}
-        }};
-        SafeRtcPeerConnection.generateCertificate = rejectRtc;
-        for (const k of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection', 'RTCIceGatherer']) {{
-          if (k in window) {{
+        for (const k of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection']) {{
+          const ctor = window[k];
+          if (ctor && ctor.prototype) {{
             try {{
-              Object.defineProperty(window, k, {{ value: SafeRtcPeerConnection, configurable: true, writable: false }});
+              ctor.prototype.createOffer = rejectRtc;
+              ctor.prototype.createAnswer = rejectRtc;
+              ctor.prototype.setLocalDescription = rejectRtc;
+              ctor.prototype.addIceCandidate = rejectRtc;
+              ctor.generateCertificate = rejectRtc;
             }} catch (_) {{}}
           }}
-        }}
-      }} catch (_) {{}}
-    }}
-
-    if (FLAGS.antiFp) {{
-      try {{
-        const origConc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'hardwareConcurrency');
-        Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', {{
-          get: () => Math.min((origConc && origConc.get ? origConc.get.call(navigator) : 4), 4),
-          configurable: true
-        }});
-        if ('deviceMemory' in navigator) {{
-          Object.defineProperty(Navigator.prototype, 'deviceMemory', {{ get: () => 8, configurable: true }});
-        }}
-        if ('getBattery' in navigator) {{
-          Navigator.prototype.getBattery = () => Promise.reject(new DOMException('Blocked by Obstruct', 'NotAllowedError'));
-        }}
-        const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
-        CanvasRenderingContext2D.prototype.getImageData = function(sx, sy, sw, sh) {{
-          const img = origGetImageData.apply(this, arguments);
-          if (img && img.data && img.data.length > 4) {{
-            img.data[0] = (img.data[0] & 0xfe) | (FLAGS.seed & 1);
-          }}
-          return img;
-        }};
-        if (window.AudioBuffer && AudioBuffer.prototype.getChannelData) {{
-          const touchedAudio = new WeakSet();
-          const origChan = AudioBuffer.prototype.getChannelData;
-          AudioBuffer.prototype.getChannelData = function() {{
-            const data = origChan.apply(this, arguments);
-            try {{
-              if (data && data.length > 8 && !touchedAudio.has(this)) {{
-                touchedAudio.add(this);
-                data[0] = data[0] + (FLAGS.seed * 1e-7);
-              }}
-            }} catch (_) {{}}
-            return data;
-          }};
         }}
       }} catch (_) {{}}
     }}
@@ -704,20 +725,27 @@ mod platform {
         LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
         ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
         ServerCertificateErrorDetectedEventHandler, SourceChangedEventHandler,
-        TrySuspendCompletedHandler, WebResourceRequestedEventHandler, take_pwstr, wait_with_pump,
+        TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
+        WebResourceRequestedEventHandler, take_pwstr, wait_with_pump,
     };
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
     use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, VK_CONTROL, VK_MBUTTON, VK_MENU, VK_SHIFT,
+    };
     use windows::Win32::UI::Shell::SHCreateMemStream;
     use windows::Win32::UI::WindowsAndMessaging::{
         HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
     };
     use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
     use wry::WebViewExtWindows;
+
+    pub fn is_bg_modifier_or_middle_down() -> bool {
+        unsafe { GetKeyState(VK_MBUTTON.0 as i32) < 0 || GetKeyState(VK_CONTROL.0 as i32) < 0 }
+    }
 
     pub fn bring_webview_to_front(webview: &wry::WebView) {
         unsafe {
@@ -1117,7 +1145,7 @@ pub fn create_tor_environment(
     socks_addr: &str,
 ) -> Option<ICoreWebView2Environment> {
     let args = format!(
-        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeShopping,msEdgeFollowableWebsites,msEdgeCollections,msEdgeSidePane,msEdgeWorkspaces,msEdgeWallet,HardwareMediaKeyHandling,WebBluetooth,WebUSB,WebSerial,WebHID,WebXR,Payments,SharedStorageAPI,FencedFrames,InterestCohort,Floc,PrivacySandboxAdsAPIs,BrowsingTopics,Fledge,AttributionReportingCrossAppWeb,ProtectedAudiences,Reporting,NetworkErrorLogging,FirstPartySets,RelatedWebsiteSets,OptimizationHints,OptimizationHintsFetching,NavigationPredictor,LoadingPredictor,MetricsReporting,HeavyAdIntervention,AutofillServerCommunication,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,HttpsUpgrades,AsyncDns,DnsOverHttps,UseDnsHttpsSvcb,EncryptedClientHello --disable-background-networking --disable-component-update --disable-domain-reliability --disable-client-side-phishing-detection --disable-breakpad --disable-sync --no-pings --disk-cache-size=20971520 --media-cache-size=16777216 --num-raster-threads=1 --renderer-process-limit=2 --js-flags=--optimize-for-size,--max-old-space-size=192 --process-per-site --webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=socks5://{socks_addr} --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost\""
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,msEdgeShopping,msEdgeFollowableWebsites,msEdgeCollections,msEdgeSidePane,msEdgeWorkspaces,msEdgeWallet,HardwareMediaKeyHandling,WebBluetooth,WebUSB,WebSerial,WebHID,WebXR,Payments,SharedStorageAPI,FencedFrames,InterestCohort,Floc,PrivacySandboxAdsAPIs,BrowsingTopics,Fledge,AttributionReportingCrossAppWeb,ProtectedAudiences,Reporting,NetworkErrorLogging,FirstPartySets,RelatedWebsiteSets,OptimizationHints,OptimizationHintsFetching,NavigationPredictor,LoadingPredictor,MetricsReporting,HeavyAdIntervention,AutofillServerCommunication,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,HttpsUpgrades,AsyncDns,DnsOverHttps,UseDnsHttpsSvcb,EncryptedClientHello --disable-background-networking --disable-component-update --disable-domain-reliability --disable-client-side-phishing-detection --disable-breakpad --disable-sync --no-pings --disk-cache-size=33554432 --media-cache-size=16777216 --num-raster-threads=2 --renderer-process-limit=3 --js-flags=--max-old-space-size=224 --process-per-site --webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=socks5://{socks_addr} --host-resolver-rules=\"MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost\""
     );
     let _ = std::fs::create_dir_all(tor_dir);
     let data_dir = HSTRING::from(tor_dir.as_os_str());
@@ -1163,6 +1191,14 @@ pub fn refresh_tab_init_script(
     policy: &ShieldPolicy,
     is_private: bool,
 ) {
+    let raw_js = build_protection_init_script(policy, is_private);
+    let sig = hash_script_sig(&raw_js);
+    if let Ok(mut sigs) = policy.script_sigs.lock() {
+        if sigs.get(&tab_id).copied() == Some(sig) {
+            return;
+        }
+        sigs.insert(tab_id, sig);
+    }
     let icore = webview.webview();
     if let Ok(mut map) = policy.script_ids.lock() {
         if let Some(old_id) = map.remove(&tab_id) {
@@ -1171,7 +1207,7 @@ pub fn refresh_tab_init_script(
             }
         }
     }
-    let init_js = HSTRING::from(build_protection_init_script(policy, is_private));
+    let init_js = HSTRING::from(raw_js);
     let ids_arc = policy.script_ids.clone();
     unsafe {
         let _ = icore.AddScriptToExecuteOnDocumentCreated(
@@ -1282,18 +1318,27 @@ pub fn configure_tab_webview(
             );
         }
 
-        // Network-level blocker + DNT + Accept-Language + Cookie + Script blocking
+        // Network-level blocker + DNT + Accept-Language + Cookie + Script blocking (http/https/ws/wss only to skip data:/blob:/internal COM roundtrips)
         let filter_ok = if let Ok(wv22) = icore.cast::<ICoreWebView2_22>() {
-            wv22.AddWebResourceRequestedFilterWithRequestSourceKinds(
-                w!("*"),
-                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
-            )
-            .is_ok()
+            let mut ok = true;
+            for pat in [w!("http://*"), w!("https://*"), w!("ws://*"), w!("wss://*")] {
+                ok &= wv22
+                    .AddWebResourceRequestedFilterWithRequestSourceKinds(
+                        pat,
+                        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                    )
+                    .is_ok();
+            }
+            ok
         } else {
-            icore
-                .AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
-                .is_ok()
+            let mut ok = true;
+            for pat in [w!("http://*"), w!("https://*"), w!("ws://*"), w!("wss://*")] {
+                ok &= icore
+                    .AddWebResourceRequestedFilter(pat, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
+                    .is_ok();
+            }
+            ok
         };
 
         if filter_ok {
@@ -1470,6 +1515,7 @@ pub fn configure_tab_webview(
                     let send_dnt = snap.send_dnt;
                     let strict_referrer = snap.strict_referrer;
                     let cookie_policy = snap.cookie_policy;
+                    let lang_fp = snap.block_lang_fingerprint;
                     let is_media_or_static = matches!(
                         ctx,
                         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA
@@ -1477,40 +1523,41 @@ pub fn configure_tab_webview(
                             | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT
                             | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET
                             | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_TEXT_TRACK
+                            | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT
                     );
-                    let accept_lang_opt = if !is_media_or_static {
+                    let accept_lang_opt = if !is_media_or_static && lang_fp {
                         Some(format_accept_language(&snap))
                     } else {
                         None
                     };
                     drop(snap);
 
-                    let strip_cookie_all = !site_paused && cookie_policy == CookiePolicy::BlockAll;
+                    let is_challenge_req =
+                        security::is_cloudflare_or_challenge_url(&req_uri, top_host.as_deref());
+                    let strip_cookie_all =
+                        !site_paused && !is_challenge_req && cookie_policy == CookiePolicy::BlockAll;
                     let need_third_party_check = !site_paused
+                        && !is_challenge_req
                         && (strict_referrer || cookie_policy == CookiePolicy::BlockThirdParty);
-                    let (is_third, is_challenge_host) = if need_third_party_check {
+                    let is_third = if need_third_party_check {
                         let req_host = security::extract_host(&req_uri);
-                        let third = match (req_host.as_deref(), top_host.as_deref()) {
+                        match (req_host.as_deref(), top_host.as_deref()) {
                             (Some(rh), Some(th)) => !security::is_same_site(rh, th),
                             _ => false,
-                        };
-                        let chall = req_host
-                            .as_deref()
-                            .is_some_and(security::is_antibot_challenge_host);
-                        (third, chall)
+                        }
                     } else {
-                        (false, false)
+                        false
                     };
-                    let sanitize_ref = !site_paused && strict_referrer && is_third;
+                    let sanitize_ref = !site_paused && !is_challenge_req && strict_referrer && is_third;
                     let strip_cookie = strip_cookie_all
                         || (!site_paused
+                            && !is_challenge_req
                             && cookie_policy == CookiePolicy::BlockThirdParty
-                            && is_third
-                            && !is_challenge_host);
+                            && is_third);
 
-                    if !is_media_or_static || sanitize_ref || strip_cookie {
+                    if (!is_media_or_static && !is_challenge_req) || sanitize_ref || strip_cookie {
                         if let Ok(headers) = req.Headers() {
-                            if !is_media_or_static {
+                            if !is_media_or_static && !is_challenge_req {
                                 if send_dnt {
                                     let _ = headers.SetHeader(w!("DNT"), w!("1"));
                                     let _ = headers.SetHeader(w!("Sec-GPC"), w!("1"));
@@ -1761,6 +1808,26 @@ pub fn configure_tab_webview(
                 &mut tok_fs,
             );
         }
+
+        // Background link open detector (middle-click / Ctrl+click)
+        {
+            let mut tok_msg = 0i64;
+            let policy_msg = policy.clone();
+            let _ = icore.add_WebMessageReceived(
+                &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut msg_ptr = PWSTR::null();
+                    if args.TryGetWebMessageAsString(&mut msg_ptr).is_ok() {
+                        let msg = take_pwstr(msg_ptr);
+                        if msg == "__obstruct_bg_open__" {
+                            mark_tab_bg_click(&policy_msg, tab_id);
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut tok_msg,
+            );
+        }
     }
 }
 
@@ -1844,14 +1911,18 @@ mod platform {
         static LINUX_EXT_SCRIPTS: RefCell<HashMap<u64, (Vec<UserScript>, Vec<UserStyleSheet>)>> = RefCell::new(HashMap::new());
     }
 
+    pub fn is_bg_modifier_or_middle_down() -> bool {
+        false
+    }
+
     pub fn prepare_linux_memory_limits() {
         if !gtk::is_initialized() {
             return;
         }
         let mut mps = MemoryPressureSettings::new();
-        mps.set_memory_limit(192);
-        mps.set_conservative_threshold(0.50);
-        mps.set_strict_threshold(0.75);
+        mps.set_memory_limit(224);
+        mps.set_conservative_threshold(0.45);
+        mps.set_strict_threshold(0.70);
         mps.set_kill_threshold(0.95);
         mps.set_poll_interval(5.0);
         WebsiteDataManager::set_memory_pressure_settings(&mut mps);
@@ -2092,6 +2163,14 @@ mod platform {
         policy: &ShieldPolicy,
         is_private: bool,
     ) {
+        let src = build_protection_init_script(policy, is_private);
+        let sig = hash_script_sig(&src);
+        if let Ok(mut sigs) = policy.script_sigs.lock() {
+            if sigs.get(&tab_id).copied() == Some(sig) {
+                return;
+            }
+            sigs.insert(tab_id, sig);
+        }
         let wk = webview.webview();
         let Some(mgr) = wk.user_content_manager() else {
             return;
@@ -2100,7 +2179,6 @@ mod platform {
             if let Some(old) = map.borrow_mut().remove(&tab_id) {
                 mgr.remove_script(&old);
             }
-            let src = build_protection_init_script(policy, is_private);
             let script = UserScript::new(
                 &src,
                 UserContentInjectedFrames::AllFrames,
@@ -2167,6 +2245,12 @@ mod platform {
                 }
             });
             mgr.register_script_message_handler("obstructShield");
+
+            let policy_bg = policy.clone();
+            mgr.connect_script_message_received(Some("obstructBgClick"), move |_, _| {
+                mark_tab_bg_click(&policy_bg, tab_id);
+            });
+            mgr.register_script_message_handler("obstructBgClick");
         }
 
         // Sync SPA/history URL + navigation flags
@@ -2343,6 +2427,8 @@ mod tests {
         assert!(js.contains("blockWebrtc: true"));
         assert!(js.contains("RTCPeerConnection"));
         assert!(js.contains("HTMLAnchorElement"));
+        assert!(js.contains("isChallengeCtx"));
+        assert!(js.contains("signalBgOpen"));
         assert!(!js.contains("Obstruct Generic GPU"));
         assert!(!js.contains("navigator.connection"));
 

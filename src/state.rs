@@ -163,7 +163,7 @@ impl Default for Settings {
             strip_tracking_params: true,
             de_amp: true,
             unwrap_tracking_redirects: true,
-            block_lang_fingerprint: true,
+            block_lang_fingerprint: false,
             block_microsoft_recall: false,
             send_dnt: true,
             block_popups: true,
@@ -304,6 +304,8 @@ pub struct ExtensionRecord {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct PersistentStore {
+    #[serde(default)]
+    pub schema_version: u32,
     pub settings: Settings,
     pub bookmarks: Vec<Bookmark>,
     pub history: Vec<HistoryEntry>,
@@ -356,12 +358,19 @@ impl PersistentStore {
         let path = Self::store_path();
         if let Ok(raw) = fs::read_to_string(&path) {
             if let Ok(mut store) = serde_json::from_str::<PersistentStore>(&raw) {
+                if store.schema_version < 2 {
+                    // Align navigator/worker language consistency by default so Cloudflare challenges pass smoothly
+                    store.settings.block_lang_fingerprint = false;
+                    store.schema_version = 2;
+                    store.save();
+                }
                 store.prune_history();
                 sync_downloads_disk_state(&mut store.downloads);
                 return store;
             }
         }
         Self {
+            schema_version: 2,
             settings: Settings::default(),
             bookmarks: vec![
                 Bookmark {

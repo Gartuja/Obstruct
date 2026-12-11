@@ -284,6 +284,16 @@ static BLOCKED_TRACKER_DOMAINS: LazyLock<HashSet<&'static str>> = LazyLock::new(
         "confiant-integrations.net",
         "stats.wp.com",
         "pixel.wp.com",
+        "us.i.posthog.com",
+        "eu.i.posthog.com",
+        "edge.fullstory.com",
+        "rs.fullstory.com",
+        "pendo.io",
+        "cdn.pendo.io",
+        "ads.reddit.com",
+        "pixel-config.reddit.com",
+        "r2d2-cdn.tiktokv.com",
+        "browser-intake-us5-datadoghq.com",
     ])
 });
 
@@ -429,6 +439,13 @@ static TRACKING_PARAMS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
         "gbraid",
         "wbraid",
         "trk",
+        "fb_action_ids",
+        "fb_action_types",
+        "fb_source",
+        "epik",
+        "irclickid",
+        "utm_reader",
+        "utm_name",
     ])
 });
 
@@ -513,12 +530,15 @@ pub fn is_youtube_or_ad_stub_target(raw_url: &str, top_host: Option<&str>) -> bo
 static ANTIBOT_CHALLENGE_DOMAINS: &[&str] = &[
     "challenges.cloudflare.com",
     "turnstile.com",
+    "cf-assets.com",
     "hcaptcha.com",
     "recaptcha.net",
     "ddos-guard.net",
     "arkoselabs.com",
     "funcaptcha.com",
     "geetest.com",
+    "captcha-delivery.com",
+    "datadome.co",
 ];
 
 pub fn is_antibot_challenge_host(host: &str) -> bool {
@@ -529,6 +549,30 @@ pub fn is_antibot_challenge_host(host: &str) -> bool {
     ANTIBOT_CHALLENGE_DOMAINS
         .iter()
         .any(|d| norm == *d || (norm.ends_with(d) && norm.as_bytes().get(norm.len() - d.len() - 1) == Some(&b'.')))
+}
+
+pub fn is_cloudflare_or_challenge_url(raw_url: &str, top_host: Option<&str>) -> bool {
+    let Ok(parsed) = Url::parse(raw_url) else {
+        return false;
+    };
+    let req_host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    if is_antibot_challenge_host(&req_host) || top_host.is_some_and(is_antibot_challenge_host) {
+        return true;
+    }
+    let path = parsed.path().to_ascii_lowercase();
+    if path.contains("/cdn-cgi/challenge-platform") || path.contains("/cdn-cgi/l/chk_") {
+        return true;
+    }
+    if parsed
+        .query()
+        .is_some_and(|q| q.to_ascii_lowercase().contains("__cf_chl_"))
+    {
+        return true;
+    }
+    (req_host == "www.google.com"
+        || req_host == "google.com"
+        || req_host == "www.gstatic.com")
+        && path.contains("/recaptcha/")
 }
 
 pub fn origin_only_referer(raw_referer: &str) -> Option<String> {
@@ -549,7 +593,8 @@ pub fn origin_only_referer(raw_referer: &str) -> Option<String> {
 
 static DANGEROUS_EXTENSIONS: &[&str] = &[
     "exe", "msi", "msp", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh",
-    "scr", "hta", "jar", "com", "pif", "reg", "lnk", "cpl", "dll", "sys",
+    "scr", "hta", "jar", "com", "pif", "reg", "lnk", "cpl", "dll", "sys", "iso", "img", "vhd",
+    "vhdx", "appx", "msix",
 ];
 
 pub fn is_dangerous_download(filename: &str) -> bool {
@@ -677,6 +722,11 @@ pub fn should_block_resource(
         return Some(custom_hit);
     }
 
+    // Never interfere with Cloudflare Turnstile / anti-bot challenge widgets or scripts
+    if is_cloudflare_or_challenge_url(request_uri, top_document_host) {
+        return None;
+    }
+
     if let Some(ad_hit) = match_youtube_or_ad_path(&req_host, &parsed) {
         return Some(ad_hit);
     }
@@ -768,12 +818,19 @@ pub fn unwrap_tracking_redirect(raw_url: &str) -> String {
 
     let target_param = if host.ends_with("google.com") && path == "/url" {
         Some(&["q", "url"][..])
-    } else if (host == "l.facebook.com" || host == "lm.facebook.com" || host == "l.instagram.com")
+    } else if (host == "l.facebook.com"
+        || host == "lm.facebook.com"
+        || host == "l.instagram.com"
+        || host == "l.messenger.com")
         && (path == "/l.php" || path == "/")
     {
         Some(&["u"][..])
     } else if host == "out.reddit.com" {
         Some(&["url"][..])
+    } else if host == "vk.com" && path == "/away.php" {
+        Some(&["to"][..])
+    } else if host == "steamcommunity.com" && path.starts_with("/linkfilter") {
+        Some(&["url", "u"][..])
     } else if host.ends_with("safelinks.protection.outlook.com") {
         Some(&["url"][..])
     } else {
@@ -1380,5 +1437,30 @@ mod tests {
             Some("http://127.0.0.1:8080/")
         );
         assert_eq!(origin_only_referer("obstruct://home"), None);
+
+        assert!(is_cloudflare_or_challenge_url(
+            "https://example.com/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1",
+            Some("example.com")
+        ));
+        assert!(is_cloudflare_or_challenge_url(
+            "https://example.com/?__cf_chl_tk=abc123",
+            Some("example.com")
+        ));
+        assert!(is_cloudflare_or_challenge_url(
+            "https://challenges.cloudflare.com/turnstile/v0/api.js",
+            Some("example.com")
+        ));
+        assert!(should_block_resource(
+            "https://challenges.cloudflare.com/turnstile/v0/api.js",
+            Some("example.com"),
+            &cfg
+        )
+        .is_none());
+        assert!(is_dangerous_download("payload.iso"));
+        assert!(is_dangerous_download("disk.vhdx"));
+        assert_eq!(
+            unwrap_tracking_redirect("https://vk.com/away.php?to=https%3A%2F%2Fexample.org%2Fok"),
+            "https://example.org/ok"
+        );
     }
 }

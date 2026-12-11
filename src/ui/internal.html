@@ -414,7 +414,7 @@
         <h3>Atualizações do Obstruct (GitHub Releases)</h3>
         <div class="setting-row" style="flex-wrap:wrap">
           <div style="flex:1;min-width:220px">
-            <div class="setting-name">Versão instalada: v${esc(u.current_version || '0.9.5')} ${u.is_portable ? '<span class="ext-badge">Portátil</span>' : '<span class="ext-badge">Instalado</span>'}</div>
+            <div class="setting-name">Versão instalada: v${esc(u.current_version || '0.9.6')} ${u.is_portable ? '<span class="ext-badge">Portátil</span>' : '<span class="ext-badge">Instalado</span>'}</div>
             <div class="setting-desc">${esc(u.error || u.progress_msg || 'Busca diretamente nas releases oficiais do GitHub (Gartuja/Obstruct).')}</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -1255,7 +1255,9 @@
         </div>
         <div class="bm-grid">
           ${state.bookmarks.map(b => `
-            <div class="bm-card" onclick="send({cmd:'navigate_active', input:'${esc(b.url)}'})">
+            <div class="bm-card"
+                 onmousedown="if(event.button===1){ event.preventDefault(); send({cmd:'new_tab_url', url:'${esc(b.url)}', private:false, focus:false}); }"
+                 onclick="if(event.ctrlKey||event.metaKey){ send({cmd:'new_tab_url', url:'${esc(b.url)}', private:false, focus:false}); } else { send({cmd:'navigate_active', input:'${esc(b.url)}'}); }">
               <div style="min-width:0"><div class="bm-title">${esc(b.title)}</div><div class="bm-host">${esc(hostOf(b.url))}</div></div>
               <button class="bm-del" title="Remover" onclick="event.stopPropagation(); send({cmd:'remove_bookmark', id:${b.id}})">×</button>
             </div>
@@ -1339,7 +1341,7 @@
           ${state.bookmarks.length === 0 ? '<p style="color:var(--muted);font-size:13px">Nenhum favorito salvo.</p>' : state.bookmarks.map(b => `
             <div class="list-item">
               <div class="list-main"><div class="list-title">${esc(b.title)}</div><div class="list-sub">${esc(b.url)}</div></div>
-              <div style="display:flex;gap:6px"><button class="btn" onclick="send({cmd:'navigate_active', input:'${esc(b.url)}'})">Abrir</button><button class="btn danger" onclick="send({cmd:'remove_bookmark', id:${b.id}})">Remover</button></div>
+              <div style="display:flex;gap:6px"><button class="btn" onmousedown="if(event.button===1){ event.preventDefault(); send({cmd:'new_tab_url', url:'${esc(b.url)}', private:false, focus:false}); }" onclick="if(event.ctrlKey||event.metaKey){ send({cmd:'new_tab_url', url:'${esc(b.url)}', private:false, focus:false}); } else { send({cmd:'navigate_active', input:'${esc(b.url)}'}); }">Abrir</button><button class="btn danger" onclick="send({cmd:'remove_bookmark', id:${b.id}})">Remover</button></div>
             </div>
           `).join('')}
         </div>
