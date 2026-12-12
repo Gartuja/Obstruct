@@ -140,7 +140,7 @@ fn register_uninstall(install_dir: &Path, total_bytes: u64) -> Result<(), String
     let size_kb = ((total_bytes / 1024).max(1)) as u32;
 
     let _ = key.set_value("DisplayName", &"Obstruct");
-    let _ = key.set_value("DisplayVersion", &"0.9.6");
+    let _ = key.set_value("DisplayVersion", &"0.9.7");
     let _ = key.set_value("Publisher", &"Obstruct");
     let _ = key.set_value("InstallLocation", &install_dir.to_string_lossy().as_ref());
     let _ = key.set_value("DisplayIcon", &format!("{},0", exe_path.display()));
@@ -175,7 +175,7 @@ fn run_install(opts: &CliOptions) -> Result<(), String> {
     } else {
         let choice = MessageDialog::new()
             .set_level(MessageLevel::Info)
-            .set_title("Instalador do Obstruct 0.9.6")
+            .set_title("Instalador do Obstruct 0.9.7")
             .set_description(format!(
                 "Instalar o navegador Obstruct (Seguro, Leve e Simples).\n\nPasta padrão:\n{}\n\n• Sim: Instalar na pasta padrão\n• Não: Escolher outra pasta\n• Cancelar: Sair",
                 default_dir.display()

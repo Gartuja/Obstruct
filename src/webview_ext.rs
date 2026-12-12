@@ -119,6 +119,9 @@ pub enum ShortcutAction {
     ToggleDevtools,
     HibernateInactive,
     ToggleCaretBrowsing,
+    TakeScreenshot,
+    ExportPdf,
+    ToggleScreenRecord,
 }
 
 #[derive(Debug, Clone)]
@@ -246,6 +249,19 @@ pub enum BrowserEvent {
     },
     UpdateStatusChanged(crate::updater::UpdateState),
     UpdateReadyRestart,
+    CaptureCompleted {
+        tab_id: u64,
+        kind: String,
+        path: String,
+        success: bool,
+        error: Option<String>,
+        request_id: Option<u64>,
+    },
+    AgentEvalCompleted {
+        request_id: u64,
+        result: Result<String, String>,
+    },
+    AgentCommand(crate::mcp::AgentInvocation),
     Tick,
 }
 
@@ -414,6 +430,29 @@ pub fn build_protection_init_script(policy: &ShieldPolicy, is_private: bool) -> 
               ctor.generateCertificate = rejectRtc;
             }} catch (_) {{}}
           }}
+        }}
+      }} catch (_) {{}}
+    }}
+
+    if (FLAGS.antiFp && !isPausedHost) {{
+      try {{
+        // Window-only fingerprint hardening (never diverges from WebWorkers on Cloudflare)
+        if ('getBattery' in navigator) {{
+          Navigator.prototype.getBattery = () => Promise.reject(new DOMException('Blocked by Obstruct', 'NotAllowedError'));
+        }}
+        if (window.speechSynthesis && typeof window.speechSynthesis.getVoices === 'function') {{
+          window.speechSynthesis.getVoices = () => [];
+        }}
+        if (navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === 'function') {{
+          const origEnum = navigator.mediaDevices.enumerateDevices.bind(navigator.mediaDevices);
+          navigator.mediaDevices.enumerateDevices = () => origEnum().then((list) =>
+            Array.isArray(list) ? list.map((d, idx) => ({{
+              deviceId: d.label ? d.deviceId : ('obstruct-' + FLAGS.seed + '-' + idx),
+              groupId: '',
+              kind: d.kind || 'audioinput',
+              label: d.label || ''
+            }})) : []
+          );
         }}
       }} catch (_) {{}}
     }}
@@ -718,17 +757,19 @@ mod platform {
     use webview2_com::{
         AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
         BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
-        ContainsFullScreenElementChangedEventHandler, CoreWebView2EnvironmentOptions,
-        CreateCoreWebView2EnvironmentCompletedHandler, FaviconChangedEventHandler,
-        FocusChangedEventHandler, HistoryChangedEventHandler,
-        IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
-        LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler,
+        CapturePreviewCompletedHandler, ContainsFullScreenElementChangedEventHandler,
+        CoreWebView2EnvironmentOptions, CreateCoreWebView2EnvironmentCompletedHandler,
+        ExecuteScriptCompletedHandler, FaviconChangedEventHandler, FocusChangedEventHandler,
+        HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
+        IsMutedChangedEventHandler, LaunchingExternalUriSchemeEventHandler,
+        NavigationCompletedEventHandler, PrintToPdfCompletedHandler,
         ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
         ServerCertificateErrorDetectedEventHandler, SourceChangedEventHandler,
         TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
         WebResourceRequestedEventHandler, take_pwstr, wait_with_pump,
     };
     use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Com::{STGM_CREATE, STGM_READWRITE};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
@@ -736,7 +777,7 @@ mod platform {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyState, VK_CONTROL, VK_MBUTTON, VK_MENU, VK_SHIFT,
     };
-    use windows::Win32::UI::Shell::SHCreateMemStream;
+    use windows::Win32::UI::Shell::{SHCreateMemStream, SHCreateStreamOnFileEx};
     use windows::Win32::UI::WindowsAndMessaging::{
         HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
     };
@@ -745,6 +786,174 @@ mod platform {
 
     pub fn is_bg_modifier_or_middle_down() -> bool {
         unsafe { GetKeyState(VK_MBUTTON.0 as i32) < 0 || GetKeyState(VK_CONTROL.0 as i32) < 0 }
+    }
+
+    pub fn capture_webview_screenshot(
+        tab_id: u64,
+        webview: &wry::WebView,
+        dest: std::path::PathBuf,
+        proxy: EventLoopProxy<BrowserEvent>,
+        request_id: Option<u64>,
+    ) {
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let dest_s = dest.to_string_lossy().to_string();
+        let icore = webview.webview();
+        let path_h = HSTRING::from(dest_s.as_str());
+        unsafe {
+            match SHCreateStreamOnFileEx(
+                &path_h,
+                STGM_CREATE.0 | STGM_READWRITE.0,
+                0x80,
+                true,
+                None,
+            ) {
+                Ok(stream) => {
+                    let stream_hold = stream.clone();
+                    let proxy_done = proxy.clone();
+                    let dest_done = dest_s.clone();
+                    let res = icore.CapturePreview(
+                        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+                        &stream,
+                        &CapturePreviewCompletedHandler::create(Box::new(move |hr| {
+                            drop(stream_hold);
+                            let _ = proxy_done.send_event(BrowserEvent::CaptureCompleted {
+                                tab_id,
+                                kind: "screenshot".to_string(),
+                                path: dest_done,
+                                success: hr.is_ok(),
+                                error: hr.err().map(|e| format!("{e}")),
+                                request_id,
+                            });
+                            Ok(())
+                        })),
+                    );
+                    if let Err(e) = res {
+                        let _ = proxy.send_event(BrowserEvent::CaptureCompleted {
+                            tab_id,
+                            kind: "screenshot".to_string(),
+                            path: dest_s,
+                            success: false,
+                            error: Some(format!("{e}")),
+                            request_id,
+                        });
+                    }
+                }
+                Err(e) => {
+                    let _ = proxy.send_event(BrowserEvent::CaptureCompleted {
+                        tab_id,
+                        kind: "screenshot".to_string(),
+                        path: dest_s,
+                        success: false,
+                        error: Some(format!("{e}")),
+                        request_id,
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn export_webview_pdf(
+        tab_id: u64,
+        webview: &wry::WebView,
+        dest: std::path::PathBuf,
+        proxy: EventLoopProxy<BrowserEvent>,
+        request_id: Option<u64>,
+    ) {
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let dest_s = dest.to_string_lossy().to_string();
+        let icore = webview.webview();
+        unsafe {
+            let Ok(wv7) = icore.cast::<ICoreWebView2_7>() else {
+                let _ = proxy.send_event(BrowserEvent::CaptureCompleted {
+                    tab_id,
+                    kind: "pdf".to_string(),
+                    path: dest_s,
+                    success: false,
+                    error: Some("WebView2 ICoreWebView2_7 indisponível".into()),
+                    request_id,
+                });
+                return;
+            };
+            let path_h = HSTRING::from(dest_s.as_str());
+            let proxy_done = proxy.clone();
+            let dest_done = dest_s.clone();
+            let res = wv7.PrintToPdf(
+                &path_h,
+                None,
+                &PrintToPdfCompletedHandler::create(Box::new(move |hr, is_ok| {
+                    let ok = hr.is_ok() && is_ok;
+                    let error = if ok {
+                        None
+                    } else {
+                        Some(
+                            hr.err()
+                                .map(|e| format!("{e}"))
+                                .unwrap_or_else(|| "Falha ao gerar PDF".to_string()),
+                        )
+                    };
+                    let _ = proxy_done.send_event(BrowserEvent::CaptureCompleted {
+                        tab_id,
+                        kind: "pdf".to_string(),
+                        path: dest_done,
+                        success: ok,
+                        error,
+                        request_id,
+                    });
+                    Ok(())
+                })),
+            );
+            if let Err(e) = res {
+                let _ = proxy.send_event(BrowserEvent::CaptureCompleted {
+                    tab_id,
+                    kind: "pdf".to_string(),
+                    path: dest_s,
+                    success: false,
+                    error: Some(format!("{e}")),
+                    request_id,
+                });
+            }
+        }
+    }
+
+    pub fn eval_webview_json(
+        webview: &wry::WebView,
+        script: &str,
+        request_id: u64,
+        proxy: EventLoopProxy<BrowserEvent>,
+    ) {
+        let icore = webview.webview();
+        let js_h = HSTRING::from(script);
+        unsafe {
+            let proxy_done = proxy.clone();
+            let res = icore.ExecuteScript(
+                &js_h,
+                &ExecuteScriptCompletedHandler::create(Box::new(move |hr, json_str| {
+                    let out = if hr.is_ok() {
+                        Ok(json_str)
+                    } else {
+                        Err(hr
+                            .err()
+                            .map(|e| format!("{e}"))
+                            .unwrap_or_else(|| "ExecuteScript failed".into()))
+                    };
+                    let _ = proxy_done.send_event(BrowserEvent::AgentEvalCompleted {
+                        request_id,
+                        result: out,
+                    });
+                    Ok(())
+                })),
+            );
+            if let Err(e) = res {
+                let _ = proxy.send_event(BrowserEvent::AgentEvalCompleted {
+                    request_id,
+                    result: Err(format!("{e}")),
+                });
+            }
+        }
     }
 
     pub fn bring_webview_to_front(webview: &wry::WebView) {
@@ -1874,6 +2083,9 @@ fn attach_shortcuts(controller: &ICoreWebView2Controller, proxy: EventLoopProxy<
                     (true, false, false, 0x4A) => Some(ShortcutAction::OpenDownloads), // Ctrl+J
                     (true, false, false, 0xBC) => Some(ShortcutAction::OpenSettings), // Ctrl+,
                     (true, true, false, 0x45) => Some(ShortcutAction::HibernateInactive), // Ctrl+Shift+E
+                    (true, true, false, 0x53) => Some(ShortcutAction::TakeScreenshot), // Ctrl+Shift+S
+                    (true, true, false, 0x50) => Some(ShortcutAction::ExportPdf), // Ctrl+Shift+P
+                    (true, true, false, 0x52) => Some(ShortcutAction::ToggleScreenRecord), // Ctrl+Shift+R
                     (false, false, false, 0x76) => Some(ShortcutAction::ToggleCaretBrowsing), // F7
                     (false, false, false, 0x7A) => Some(ShortcutAction::ToggleFullscreen), // F11
                     (false, false, false, 0x7B) => Some(ShortcutAction::ToggleDevtools), // F12
@@ -1913,6 +2125,109 @@ mod platform {
 
     pub fn is_bg_modifier_or_middle_down() -> bool {
         false
+    }
+
+    pub fn capture_webview_screenshot(
+        tab_id: u64,
+        webview: &wry::WebView,
+        dest: std::path::PathBuf,
+        proxy: EventLoopProxy<BrowserEvent>,
+        request_id: Option<u64>,
+    ) {
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let wk = webview.webview();
+        let dest_c = dest.clone();
+        wk.snapshot(
+            webkit2gtk::SnapshotRegion::Visible,
+            webkit2gtk::SnapshotOptions::NONE,
+            None::<&webkit2gtk::gio::Cancellable>,
+            move |res| {
+                let outcome = match res {
+                    Ok(surface) => std::fs::File::create(&dest_c)
+                        .map_err(|e| format!("Arquivo PNG: {e}"))
+                        .and_then(|mut file| {
+                            surface
+                                .write_to_png(&mut file)
+                                .map_err(|e| format!("PNG write: {e}"))
+                        }),
+                    Err(e) => Err(format!("Snapshot WebKit: {e}")),
+                };
+                let _ = proxy.send_event(BrowserEvent::CaptureCompleted {
+                    tab_id,
+                    kind: "screenshot".to_string(),
+                    path: dest_c.to_string_lossy().to_string(),
+                    success: outcome.is_ok(),
+                    error: outcome.err(),
+                    request_id,
+                });
+            },
+        );
+    }
+
+    pub fn export_webview_pdf(
+        tab_id: u64,
+        webview: &wry::WebView,
+        dest: std::path::PathBuf,
+        proxy: EventLoopProxy<BrowserEvent>,
+        request_id: Option<u64>,
+    ) {
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let wk = webview.webview();
+        let settings = gtk::PrintSettings::new();
+        settings.set_printer("Print to File");
+        settings.set("output-file-format", Some("pdf"));
+        let abs = std::fs::canonicalize(dest.parent().unwrap_or(Path::new(".")))
+            .unwrap_or_else(|_| dest.parent().unwrap_or(Path::new(".")).to_path_buf())
+            .join(dest.file_name().unwrap_or_default());
+        let uri = format!("file://{}", abs.to_string_lossy());
+        settings.set("output-uri", Some(&uri));
+        let op = webkit2gtk::PrintOperation::new(&wk);
+        op.set_print_settings(&settings);
+        let dest_s = dest.to_string_lossy().to_string();
+        let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let err_msg = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+        let failed_w = failed.clone();
+        let err_w = err_msg.clone();
+        op.connect_failed(move |_, err| {
+            failed_w.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Ok(mut g) = err_w.lock() {
+                *g = Some(err.to_string());
+            }
+        });
+        op.connect_finished(move |_| {
+            let ok = !failed.load(std::sync::atomic::Ordering::SeqCst);
+            let error = err_msg.lock().ok().and_then(|g| g.clone());
+            let _ = proxy.send_event(BrowserEvent::CaptureCompleted {
+                tab_id,
+                kind: "pdf".to_string(),
+                path: dest_s.clone(),
+                success: ok,
+                error,
+                request_id,
+            });
+        });
+        op.print();
+    }
+
+    pub fn eval_webview_json(
+        webview: &wry::WebView,
+        script: &str,
+        request_id: u64,
+        proxy: EventLoopProxy<BrowserEvent>,
+    ) {
+        let wrapped = format!(
+            "(function(){{ try {{ var __r = (function(){{ return ({script}); }})(); window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.obstructEval && window.webkit.messageHandlers.obstructEval.postMessage(JSON.stringify({{id:{request_id}, ok:true, data: __r === undefined ? null : __r}})); }} catch(e) {{ window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.obstructEval && window.webkit.messageHandlers.obstructEval.postMessage(JSON.stringify({{id:{request_id}, ok:false, err:String(e)}})); }} }})();"
+        );
+        if let Err(e) = webview.evaluate_script(&wrapped) {
+            let _ = proxy.send_event(BrowserEvent::AgentEvalCompleted {
+                request_id,
+                result: Err(format!("{e}")),
+            });
+        }
     }
 
     pub fn prepare_linux_memory_limits() {
@@ -2251,6 +2566,34 @@ mod platform {
                 mark_tab_bg_click(&policy_bg, tab_id);
             });
             mgr.register_script_message_handler("obstructBgClick");
+
+            let proxy_eval = proxy.clone();
+            mgr.connect_script_message_received(Some("obstructEval"), move |_, res| {
+                if let Some(js) = res.js_value() {
+                    let s = js.to_string();
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&s) {
+                        let req_id = val.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let result = if ok {
+                            Ok(val
+                                .get("data")
+                                .map(|d| d.to_string())
+                                .unwrap_or_else(|| "null".into()))
+                        } else {
+                            Err(val
+                                .get("err")
+                                .and_then(|e| e.as_str())
+                                .unwrap_or("Eval error")
+                                .to_string())
+                        };
+                        let _ = proxy_eval.send_event(BrowserEvent::AgentEvalCompleted {
+                            request_id: req_id,
+                            result,
+                        });
+                    }
+                }
+            });
+            mgr.register_script_message_handler("obstructEval");
         }
 
         // Sync SPA/history URL + navigation flags
@@ -2361,6 +2704,9 @@ mod platform {
             (true, false, false, constants::j | constants::J) => Some(ShortcutAction::OpenDownloads),
             (true, false, false, constants::comma) => Some(ShortcutAction::OpenSettings),
             (true, true, false, constants::E | constants::e) => Some(ShortcutAction::HibernateInactive),
+            (true, true, false, constants::S | constants::s) => Some(ShortcutAction::TakeScreenshot),
+            (true, true, false, constants::P | constants::p) => Some(ShortcutAction::ExportPdf),
+            (true, true, false, constants::R | constants::r) => Some(ShortcutAction::ToggleScreenRecord),
             (false, false, false, constants::F7) => Some(ShortcutAction::ToggleCaretBrowsing),
             (false, false, false, constants::F11) => Some(ShortcutAction::ToggleFullscreen),
             (false, false, false, constants::F12) => Some(ShortcutAction::ToggleDevtools),

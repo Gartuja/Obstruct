@@ -97,7 +97,7 @@ pub enum NavigationDecision {
 }
 
 static BLOCKED_TRACKER_DOMAINS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
-    HashSet::from([
+    let mut set = HashSet::from([
         "doubleclick.net",
         "googlesyndication.com",
         "googleadservices.com",
@@ -294,8 +294,18 @@ static BLOCKED_TRACKER_DOMAINS: LazyLock<HashSet<&'static str>> = LazyLock::new(
         "pixel-config.reddit.com",
         "r2d2-cdn.tiktokv.com",
         "browser-intake-us5-datadoghq.com",
-    ])
+    ]);
+    set.extend(crate::blocklist::EXTENDED_TRACKER_DOMAINS.iter().copied());
+    set
 });
+
+pub fn total_blocked_domains_count() -> usize {
+    BLOCKED_TRACKER_DOMAINS.len()
+        + BR_REGIONAL_FILTERS.len()
+        + YOUTUBE_AD_DOMAINS.len()
+        + CMP_ANNOYANCE_DOMAINS.len()
+        + EXTRA_MALWARE_DOMAINS.len()
+}
 
 static BR_REGIONAL_FILTERS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     HashSet::from([
@@ -1462,5 +1472,7 @@ mod tests {
             unwrap_tracking_redirect("https://vk.com/away.php?to=https%3A%2F%2Fexample.org%2Fok"),
             "https://example.org/ok"
         );
+        assert!(total_blocked_domains_count() >= 3500);
+        assert!(should_block_resource("https://stats.doubleclick.net/r/collect", Some("example.com"), &cfg).is_some());
     }
 }

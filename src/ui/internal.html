@@ -405,6 +405,7 @@
   const ICO_EXT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14L21 3"/></svg>';
   const ICO_DOTS = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg>';
   const ICO_UPD = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.5 6.36L3 16"/><path d="M3 20v-4h4"/><path d="M3 12a9 9 0 0 1 15.5-6.36L21 8"/><path d="M21 4v4h-4"/></svg>';
+  const ICO_AI = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/><path d="M7 9l3 2.5L7 14"/><path d="M13 14h4"/></svg>';
 
   function renderUpdateCard(state) {
     const u = state.update_state || { checking: false, downloading: false, current_version: '', update_available: false, is_portable: false, progress_msg: '' };
@@ -414,7 +415,7 @@
         <h3>Atualizações do Obstruct (GitHub Releases)</h3>
         <div class="setting-row" style="flex-wrap:wrap">
           <div style="flex:1;min-width:220px">
-            <div class="setting-name">Versão instalada: v${esc(u.current_version || '0.9.6')} ${u.is_portable ? '<span class="ext-badge">Portátil</span>' : '<span class="ext-badge">Instalado</span>'}</div>
+            <div class="setting-name">Versão instalada: v${esc(u.current_version || '0.9.7')} ${u.is_portable ? '<span class="ext-badge">Portátil</span>' : '<span class="ext-badge">Instalado</span>'}</div>
             <div class="setting-desc">${esc(u.error || u.progress_msg || 'Busca diretamente nas releases oficiais do GitHub (Gartuja/Obstruct).')}</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -745,7 +746,7 @@
             ${sw('show_blocked_count_badge', s.show_blocked_count_badge)}
           </div>
           <div class="setting-row">
-            <div><div class="setting-name">Rastreadores e bloqueio de anúncios</div><div class="setting-desc">Modo Agressivo oculta contêineres de anúncios e bloqueia scripts de telemetria.</div></div>
+            <div><div class="setting-name">Rastreadores e bloqueio de anúncios</div><div class="setting-desc">Modo Agressivo bloqueia mais de ${(state.blocked_domains_total || 3500).toLocaleString('pt-BR')} domínios rastreadores nativamente e oculta anúncios.</div></div>
             <select class="sel" onchange="send({cmd:'set_setting', key:'shield_mode', value:this.value})">
               <option value="aggressive" ${s.shield_mode==='aggressive'?'selected':''}>Agressivo (Recomendado)</option>
               <option value="standard" ${s.shield_mode==='standard'?'selected':''}>Padrão</option>
@@ -757,7 +758,7 @@
             ${sw('block_scripts', s.block_scripts)}
           </div>
           <div class="setting-row">
-            <div><div class="setting-name">Bloquear impressões digitais (Anti-Fingerprinting)</div><div class="setting-desc">Protege Canvas, WebGL, hardware e bateria contra identificação única.</div></div>
+            <div><div class="setting-name">Bloquear impressões digitais (Anti-Fingerprinting)</div><div class="setting-desc">Protege Canvas, WebGL, AudioContext, dispositivos de mídia, vozes, hardware e bateria contra identificação única.</div></div>
             ${sw('block_fingerprinting', s.block_fingerprinting)}
           </div>
           <div class="setting-row">
@@ -908,6 +909,78 @@
             <div class="chip-row">
               ${s.email_aliases.map(a => `<span class="tag">${esc(a)} <button onclick="send({cmd:'remove_email_alias', alias:'${esc(a)}'})">×</button></span>`).join('')}
             </div>
+          </div>
+        </div>
+      `;
+    }
+
+    if (SETTINGS_TAB === 'ai') {
+      const exePath = state.exe_path || 'Obstruct.exe';
+      const cdpPort = Number(s.cdp_port || 9222);
+      const mcpPort = Number(state.mcp_bridge_port || s.mcp_bridge_port || 19222);
+      const mcpConfig = JSON.stringify({
+        mcpServers: {
+          obstruct: {
+            command: exePath,
+            args: ['--mcp']
+          }
+        }
+      }, null, 2);
+      const cdpSnippet = `// Puppeteer / Playwright via CDP\nconst browser = await puppeteer.connect({ browserURL: 'http://127.0.0.1:${cdpPort}' });`;
+      const blockedTotal = (state.blocked_domains_total || 8900).toLocaleString('pt-BR');
+      const rec = !!state.recording_active;
+      return `
+        <div class="card">
+          <h3>Captura de Tela, PDF e Gravação</h3>
+          <div class="setting-desc" style="margin-bottom:10px">Salva capturas PNG, documentos PDF e gravações WebM diretamente em sua pasta de Downloads (${esc(s.download_dir)}).</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn primary" onclick="send({cmd:'take_screenshot'})">Capturar tela (PNG) • Ctrl+Shift+S</button>
+            <button class="btn" onclick="send({cmd:'export_pdf'})">Exportar PDF • Ctrl+Shift+P</button>
+            <button class="btn ${rec ? 'danger' : ''}" onclick="send({cmd:'toggle_screen_record'})">${rec ? 'Parar gravação em andamento' : 'Gravar tela (WebM) • Ctrl+Shift+R'}</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Puppeteer &amp; Playwright (Protocolo CDP)</h3>
+          <div class="setting-row">
+            <div>
+              <div class="setting-name">Ativar depuração remota CDP para Puppeteer / Playwright</div>
+              <div class="setting-desc">${state.cdp_active_port ? `Ativo agora em http://127.0.0.1:${state.cdp_active_port}` : `Desativado (também disponível via CLI: --cdp-port=${cdpPort})`}</div>
+            </div>
+            ${sw('cdp_enabled', s.cdp_enabled)}
+          </div>
+          <div class="setting-row">
+            <div><div class="setting-name">Porta CDP</div><div class="setting-desc">Porta loopback local usada para --remote-debugging-port.</div></div>
+            <div style="display:flex;gap:6px;align-items:center">
+              <input class="inp" type="number" min="1024" max="65535" style="width:100px" value="${cdpPort}" onchange="send({cmd:'set_setting', key:'cdp_port', value:Number(this.value)})" />
+              <button class="btn" onclick="send({cmd:'copy_text', text:${esc(JSON.stringify(cdpSnippet))}, notice:'Código Puppeteer/CDP copiado.'})">Copiar snippet</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Servidor MCP &amp; Agentes de IA (Binário Independente)</h3>
+          <div class="setting-desc" style="margin-bottom:10px">
+            O próprio executável do Obstruct atua como servidor MCP stdio nativo (<code>--mcp</code>) ou navegador headless (<code>--headless</code>), permitindo que agentes de IA naveguem, extraiam conteúdo, cliquem, gerem PDFs/PNGs e consultem o escudo (${blockedTotal}+ domínios bloqueados).
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-name">Bridge MCP local sempre ativa em segundo plano</div>
+              <div class="setting-desc">${state.mcp_bridge_port ? `Ativa em http://127.0.0.1:${mcpPort}/rpc` : 'Inicie sob demanda ao conectar um cliente MCP ou ative aqui para sessão atual.'}</div>
+            </div>
+            ${sw('mcp_bridge_enabled', s.mcp_bridge_enabled)}
+          </div>
+          ${state.mcp_bridge_port && state.agent_bridge_token ? `
+            <div class="setting-row">
+              <div style="min-width:0;flex:1"><div class="setting-name">Token da sessão MCP</div><div class="setting-desc" style="font-family:monospace;word-break:break-all">${esc(state.agent_bridge_token)}</div></div>
+              <button class="btn" onclick="send({cmd:'copy_text', text:'${esc(state.agent_bridge_token)}', notice:'Token MCP copiado.'})">Copiar token</button>
+            </div>` : ''}
+          <div style="margin-top:10px;padding:10px 12px;border-radius:8px;background:var(--bg-card-2);border:1px solid var(--border)">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+              <strong style="font-size:12px">Configuração JSON para Claude / Antigravity / Cursor:</strong>
+              <button class="btn primary" onclick="send({cmd:'copy_text', text:${esc(JSON.stringify(mcpConfig))}, notice:'Configuração MCP copiada para a área de transferência.'})">Copiar JSON MCP</button>
+            </div>
+            <pre style="font-size:11.5px;color:var(--muted);overflow-x:auto;white-space:pre-wrap;word-break:break-all">${esc(mcpConfig)}</pre>
           </div>
         </div>
       `;
@@ -1272,6 +1345,7 @@
         ['tor', ICO_TOR, 'Tor e coleta zero'],
         ['access', ICO_ACCESS, 'Acessibilidade e senhas'],
         ['system', ICO_SYS, 'Downloads, idiomas e RAM'],
+        ['ai', ICO_AI, 'Automação IA, MCP e Captura'],
         ['updates', ICO_UPD, 'Atualizações']
       ];
       app.innerHTML = `

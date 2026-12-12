@@ -184,6 +184,8 @@
   .nav-btn svg { width: 16px; height: 16px; }
   .dot-ind { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); display: none; }
   .dot-ind.show { display: block; }
+  .dot-ind.rec { background: #ef4444; box-shadow: 0 0 0 2px rgba(239,68,68,0.28); animation: recPulse 1s ease-in-out infinite; }
+  @keyframes recPulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.25); opacity: 0.65; } }
 
   .omnibox-wrap {
     flex: 1; height: 34px; background: var(--bg-input); border: 1px solid var(--border);
@@ -335,6 +337,10 @@
       </button>
       <button class="nav-btn tor" title="Nova aba com Tor / SOCKS5 (Ctrl+Shift+O)" onclick="send({cmd:'new_tab', private:true, tor:true})">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7a5 5 0 0 1 0 10"/><path d="M12 10a2 2 0 0 1 0 4"/></svg>
+      </button>
+      <button id="btn-tools" class="nav-btn" title="Capturar tela, PDF e Gravação (Ctrl+Shift+S)" onclick="send({cmd:'toggle_tools_popover'})">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+        <span id="rec-dot" class="dot-ind rec"></span>
       </button>
       <button id="btn-extensions" class="nav-btn" title="Extensões e Chrome Web Store" onclick="send({cmd:'toggle_extensions_popover'})">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 11V9a2 2 0 0 0-2-2h-2V5a2 2 0 1 0-4 0v2H9a2 2 0 0 0-2 2v2H5a2 2 0 1 0 0 4h2v2a2 2 0 0 0 2 2h2v-2a2 2 0 1 1 4 0v2h2a2 2 0 0 0 2-2v-2h2a2 2 0 1 0 0-4h-2z"/></svg>
@@ -942,6 +948,8 @@
     document.getElementById('dl-dot').classList.toggle('show', !!state.has_recent_download);
     const extDot = document.getElementById('ext-dot');
     if (extDot) extDot.classList.toggle('show', (state.enabled_extensions_count || 0) > 0 || !!state.ext_install_busy);
+    const recDot = document.getElementById('rec-dot');
+    if (recDot) recDot.classList.toggle('show', !!state.recording_active);
     if (OMNI_FOCUSED && HAS_POPOVER) syncOmniOverlay();
 
     const promptBar = document.getElementById('prompt-bar');
@@ -978,6 +986,90 @@
       promptActions.innerHTML = `<button class="btn-chip" onclick="send({cmd:'dismiss_prompt'})">OK</button>`;
     } else {
       promptBar.classList.remove('show');
+    }
+  };
+
+  let OBS_REC = null;
+  let OBS_REC_STREAM = null;
+  let OBS_REC_CHAIN = Promise.resolve();
+
+  function u8ToB64(bytes) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 4096) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 4096));
+    }
+    return btoa(bin);
+  }
+
+  window.__OBSTRUCT_TOGGLE_RECORD__ = async function() {
+    if (OBS_REC && OBS_REC.state !== 'inactive') {
+      try { OBS_REC.stop(); } catch {}
+      return;
+    }
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+        send({ cmd: 'set_recording_state', active: false });
+        return;
+      }
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 30, max: 30 } },
+          audio: true
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      }
+      OBS_REC_STREAM = stream;
+      const mimes = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+      const mimeType = mimes.find(m => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m)) || '';
+      const rec = mimeType ? new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 2500000 }) : new MediaRecorder(stream);
+      OBS_REC = rec;
+      OBS_REC_CHAIN = Promise.resolve();
+      send({ cmd: 'save_recording_start', filename: 'Obstruct-Gravacao' });
+
+      rec.ondataavailable = (ev) => {
+        if (!ev.data || ev.data.size === 0) return;
+        OBS_REC_CHAIN = OBS_REC_CHAIN.then(async () => {
+          const buf = new Uint8Array(await ev.data.arrayBuffer());
+          const CHUNK = 18432;
+          for (let off = 0; off < buf.length; off += CHUNK) {
+            send({ cmd: 'save_recording_chunk', data_b64: u8ToB64(buf.subarray(off, off + CHUNK)) });
+          }
+        }).catch(() => {});
+      };
+
+      const stopAllTracks = () => {
+        if (OBS_REC_STREAM) {
+          OBS_REC_STREAM.getTracks().forEach(t => { try { t.stop(); } catch {} });
+          OBS_REC_STREAM = null;
+        }
+        OBS_REC = null;
+      };
+
+      rec.onstop = () => {
+        OBS_REC_CHAIN = OBS_REC_CHAIN.finally(() => {
+          stopAllTracks();
+          send({ cmd: 'save_recording_finish' });
+        });
+      };
+
+      stream.getVideoTracks().forEach(t => {
+        t.addEventListener('ended', () => {
+          if (OBS_REC && OBS_REC.state !== 'inactive') {
+            try { OBS_REC.stop(); } catch {}
+          }
+        });
+      });
+
+      rec.start(600);
+    } catch {
+      if (OBS_REC_STREAM) {
+        OBS_REC_STREAM.getTracks().forEach(t => { try { t.stop(); } catch {} });
+        OBS_REC_STREAM = null;
+      }
+      OBS_REC = null;
+      send({ cmd: 'set_recording_state', active: false });
     }
   };
 </script>

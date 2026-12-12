@@ -136,6 +136,24 @@ pub struct Settings {
     pub sidebar_mode: SidebarMode,
     pub sidebar_position: SidebarPosition,
     pub extensions_allow_incognito: bool,
+
+    // Automação IA / MCP / CDP (Puppeteer & Playwright)
+    #[serde(default)]
+    pub cdp_enabled: bool,
+    #[serde(default = "default_cdp_port")]
+    pub cdp_port: u16,
+    #[serde(default)]
+    pub mcp_bridge_enabled: bool,
+    #[serde(default = "default_mcp_port")]
+    pub mcp_bridge_port: u16,
+}
+
+fn default_cdp_port() -> u16 {
+    9222
+}
+
+fn default_mcp_port() -> u16 {
+    19222
 }
 
 impl Default for Settings {
@@ -224,6 +242,10 @@ impl Default for Settings {
             sidebar_mode: SidebarMode::Never,
             sidebar_position: SidebarPosition::Right,
             extensions_allow_incognito: false,
+            cdp_enabled: false,
+            cdp_port: 9222,
+            mcp_bridge_enabled: false,
+            mcp_bridge_port: 19222,
         }
     }
 }

@@ -1,7 +1,9 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
+mod blocklist;
 mod extensions;
 mod icon;
+mod mcp;
 mod memory;
 mod security;
 mod speedtest;
@@ -25,8 +27,10 @@ use crate::tor::{TorInstallState, TorProcessGuard};
 use crate::updater::UpdateState;
 use crate::webview_ext::{BrowserEvent, ShieldPolicy, ShortcutAction};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -84,7 +88,32 @@ enum PopoverKind {
     Downloads,
     Omnibox,
     Extensions,
+    Tools,
     ExtPopup(String),
+}
+
+fn decode_base64_bytes(input: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\r' | b'\n' | b' ' | b'\t' => continue,
+            _ => continue,
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    out
 }
 
 fn serve_obstruct_protocol(
@@ -227,6 +256,7 @@ enum UiCommand {
     ToggleDrawer,
     ToggleDownloadsPopover,
     ToggleExtensionsPopover,
+    ToggleToolsPopover,
     ClosePopovers,
     SetOmniboxDropdown {
         height: u32,
@@ -366,6 +396,24 @@ enum UiCommand {
     SetSidebarHovered {
         hovered: bool,
     },
+    TakeScreenshot,
+    ExportPdf,
+    ToggleScreenRecord,
+    SaveRecordingStart {
+        filename: String,
+    },
+    SaveRecordingChunk {
+        data_b64: String,
+    },
+    SaveRecordingFinish,
+    SetRecordingState {
+        active: bool,
+    },
+    CopyText {
+        text: String,
+        #[serde(default)]
+        notice: Option<String>,
+    },
 }
 
 #[derive(Serialize)]
@@ -390,6 +438,8 @@ struct ChromePayload {
     active_webstore_id: Option<String>,
     active_webstore_installed: bool,
     ext_install_busy: bool,
+    recording_active: bool,
+    cdp_active_port: Option<u16>,
     settings: state::Settings,
 }
 
@@ -422,6 +472,12 @@ struct InternalPayload {
     blocked_page: Option<BlockedPageData>,
     speed_test: SpeedTestState,
     update_state: UpdateState,
+    blocked_domains_total: usize,
+    recording_active: bool,
+    cdp_active_port: Option<u16>,
+    mcp_bridge_port: Option<u16>,
+    agent_bridge_token: String,
+    exe_path: String,
 }
 
 #[derive(Serialize)]
@@ -432,6 +488,8 @@ struct PopoverPayload<'a> {
     omni_items: &'a [String],
     omni_sel: i32,
     extensions: &'a [ExtensionRecord],
+    recording_active: bool,
+    cdp_active_port: Option<u16>,
 }
 
 struct BrowserApp {
@@ -501,6 +559,7 @@ struct BrowserApp {
     chrome_ready: bool,
     internal_ready: bool,
     smoke_test: bool,
+    is_headless: bool,
     is_minimized: bool,
     web_fullscreen: bool,
     ui_dirty: bool,
@@ -511,6 +570,14 @@ struct BrowserApp {
     last_popover_hash: u64,
     speed_test: SpeedTestState,
     update_state: UpdateState,
+    cdp_active_port: Option<u16>,
+    recording_active: bool,
+    recording_path: Option<PathBuf>,
+    recording_file: Option<std::fs::File>,
+    agent_replies: Option<mcp::ReplyMap>,
+    agent_bridge_port: Option<u16>,
+    agent_bridge_token: String,
+    agent_wait_navs: Vec<(u64, u64, Instant)>,
 
     shield_policy: Arc<RwLock<ShieldPolicy>>,
     nav_policy: Arc<RwLock<NavPolicy>>,
@@ -699,6 +766,14 @@ impl BrowserApp {
                 let y = self.scaled_px(82);
                 (x, y, w, h)
             }
+            PopoverKind::Tools => {
+                let w = self.scaled_px(316).min(win_w - 24);
+                let y = self.scaled_px(self.base_popover_anchor_y().saturating_sub(4));
+                let max_h = (win_h - y - 12).max(160);
+                let h = self.scaled_px(250).min(max_h);
+                let x = (win_w - right_w - w - self.scaled_px(108)).clamp(8, (win_w - w - 8).max(8));
+                (x, y, w, h)
+            }
             PopoverKind::ExtPopup(_) => {
                 let w = self.scaled_px(400).min(win_w - 24);
                 let y = self.scaled_px(self.base_popover_anchor_y().saturating_sub(4));
@@ -861,6 +936,7 @@ impl BrowserApp {
             PopoverKind::Downloads => "downloads",
             PopoverKind::Omnibox => "omnibox",
             PopoverKind::Extensions => "extensions",
+            PopoverKind::Tools => "tools",
             _ => return,
         };
         let dl_slice: Vec<DownloadEntry> = self.downloads.iter().take(6).cloned().collect();
@@ -871,6 +947,8 @@ impl BrowserApp {
             omni_items: &self.omni_popup_items,
             omni_sel: self.omni_popup_sel,
             extensions: &self.store.extensions,
+            recording_active: self.recording_active,
+            cdp_active_port: self.cdp_active_port,
         };
         if let Ok(json) = serde_json::to_string(&payload) {
             let h = hash_u64(&json);
@@ -892,7 +970,10 @@ impl BrowserApp {
                     self.last_popover_hash = 0;
                 }
             }
-            PopoverKind::Downloads | PopoverKind::Omnibox | PopoverKind::Extensions => {
+            PopoverKind::Downloads
+            | PopoverKind::Omnibox
+            | PopoverKind::Extensions
+            | PopoverKind::Tools => {
                 self.ext_popup_webview = None;
                 let rect = self.compute_popover_rect();
                 if self.popover_webview.is_none() {
@@ -1275,6 +1356,8 @@ impl BrowserApp {
                 active_webstore_id,
                 active_webstore_installed,
                 ext_install_busy: self.ext_install_busy,
+                recording_active: self.recording_active,
+                cdp_active_port: self.cdp_active_port,
                 settings: self.store.settings.clone(),
             };
             if let Ok(json) = serde_json::to_string(&payload) {
@@ -1353,6 +1436,15 @@ impl BrowserApp {
                         blocked_page: tab.pending_warning.clone(),
                         speed_test: self.speed_test.clone(),
                         update_state: self.update_state.clone(),
+                        blocked_domains_total: security::total_blocked_domains_count(),
+                        recording_active: self.recording_active,
+                        cdp_active_port: self.cdp_active_port,
+                        mcp_bridge_port: self.agent_bridge_port,
+                        agent_bridge_token: self.agent_bridge_token.clone(),
+                        exe_path: std::env::current_exe()
+                            .ok()
+                            .map(|p| p.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "Obstruct.exe".to_string()),
                     };
                     if let Ok(json) = serde_json::to_string(&payload) {
                         let h = hash_u64(&json);
@@ -2700,7 +2792,394 @@ impl BrowserApp {
         }
     }
 
+    fn resolve_capture_dest(&self, prefix: &str, ext: &str, custom: Option<&str>) -> PathBuf {
+        if let Some(raw) = custom {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let mut p = PathBuf::from(trimmed);
+                if p.extension().is_none() {
+                    p.set_extension(ext);
+                }
+                if let Some(parent) = p.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                }
+                return p;
+            }
+        }
+        let base_dir = if !self.store.settings.download_dir.trim().is_empty() {
+            PathBuf::from(self.store.settings.download_dir.trim())
+        } else {
+            dirs::download_dir().unwrap_or_else(|| PersistentStore::data_dir())
+        };
+        let _ = std::fs::create_dir_all(&base_dir);
+        let ts = state::unix_now_secs();
+        let candidate = base_dir.join(format!("{prefix}-{ts}.{ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+        for i in 1..100u32 {
+            let alt = base_dir.join(format!("{prefix}-{ts}-{i}.{ext}"));
+            if !alt.exists() {
+                return alt;
+            }
+        }
+        candidate
+    }
+
+    fn record_saved_capture(&mut self, path: &std::path::Path, status_label: &str) {
+        let filename = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("captura")
+            .to_string();
+        let path_str = path.to_string_lossy().to_string();
+        let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let entry = DownloadEntry {
+            id: hash_u64(&path_str),
+            filename,
+            url: format!("file://{}", path_str.replace('\\', "/")),
+            path: path_str,
+            status: status_label.to_string(),
+            is_dangerous: false,
+            bytes,
+            timestamp: state::format_local_time(),
+            epoch_secs: state::unix_now_secs(),
+        };
+        self.has_recent_download = true;
+        self.downloads.insert(0, entry.clone());
+        self.store.downloads.insert(0, entry);
+        self.store.downloads.truncate(100);
+        self.store.save();
+    }
+
+    fn trigger_screenshot(&mut self, request_id: Option<u64>, custom_path: Option<&str>) {
+        self.close_chrome_popovers();
+        let active_id = self.active_tab_id;
+        let dest = self.resolve_capture_dest("Obstruct-Captura", "png", custom_path);
+        let tab_wv = self
+            .tabs
+            .iter()
+            .find(|t| t.id == active_id && !t.url.starts_with("obstruct://"))
+            .and_then(|t| t.webview.as_ref());
+        let wv = tab_wv.unwrap_or(&self.internal_webview);
+        webview_ext::capture_webview_screenshot(
+            active_id,
+            wv,
+            dest,
+            self.proxy.clone(),
+            request_id,
+        );
+    }
+
+    fn trigger_export_pdf(&mut self, request_id: Option<u64>, custom_path: Option<&str>) {
+        self.close_chrome_popovers();
+        let active_id = self.active_tab_id;
+        let dest = self.resolve_capture_dest("Obstruct-Pagina", "pdf", custom_path);
+        let tab_wv = self
+            .tabs
+            .iter()
+            .find(|t| t.id == active_id && !t.url.starts_with("obstruct://"))
+            .and_then(|t| t.webview.as_ref());
+        let wv = tab_wv.unwrap_or(&self.internal_webview);
+        webview_ext::export_webview_pdf(active_id, wv, dest, self.proxy.clone(), request_id);
+    }
+
+    fn trigger_toggle_screen_record(&mut self) {
+        self.close_chrome_popovers();
+        let _ = self
+            .chrome_webview
+            .evaluate_script("window.__OBSTRUCT_TOGGLE_RECORD__ && window.__OBSTRUCT_TOGGLE_RECORD__();");
+    }
+
+    fn send_agent_reply(&self, request_id: u64, res: Result<Value, String>) {
+        if let Some(map) = &self.agent_replies {
+            if let Ok(mut guard) = map.lock() {
+                if let Some(tx) = guard.remove(&request_id) {
+                    let _ = tx.send(res);
+                }
+            }
+        }
+    }
+
+    fn start_live_agent_bridge(&mut self) {
+        if self.agent_bridge_port.is_some() {
+            return;
+        }
+        let token = if self.agent_bridge_token.is_empty() {
+            mcp::generate_ephemeral_token()
+        } else {
+            self.agent_bridge_token.clone()
+        };
+        match mcp::start_agent_bridge(
+            self.store.settings.mcp_bridge_port,
+            token.clone(),
+            self.proxy.clone(),
+        ) {
+            Ok(h) => {
+                self.agent_replies = Some(h.replies);
+                self.agent_bridge_port = Some(h.port);
+                self.agent_bridge_token = h.token;
+            }
+            Err(e) => {
+                self.set_notice(format!("Bridge MCP: {e}"));
+            }
+        }
+    }
+
+    fn handle_agent_command(&mut self, inv: mcp::AgentInvocation) {
+        let rid = inv.request_id;
+        let params = inv.params;
+        match inv.method.as_str() {
+            "ping" => {
+                self.send_agent_reply(
+                    rid,
+                    Ok(json!({
+                        "ok": true,
+                        "app": "Obstruct",
+                        "version": updater::CURRENT_VERSION,
+                        "headless": self.is_headless,
+                        "cdp_port": self.cdp_active_port,
+                        "mcp_port": self.agent_bridge_port,
+                    })),
+                );
+            }
+            "shield_stats" => {
+                let tor_active = self.store.settings.hide_ip_via_tor
+                    || self.active_tab().is_some_and(|t| t.is_tor);
+                self.send_agent_reply(
+                    rid,
+                    Ok(json!({
+                        "version": updater::CURRENT_VERSION,
+                        "blocked_domains_total": security::total_blocked_domains_count(),
+                        "session_trackers_blocked": self.store.settings.total_trackers_blocked,
+                        "shield_mode": format!("{:?}", self.store.settings.shield_mode),
+                        "anti_fingerprinting": self.store.settings.block_fingerprinting,
+                        "webrtc_blocked": self.store.settings.block_webrtc_js,
+                        "tor_active": tor_active,
+                        "ram_mb": self.ram_mb,
+                        "total_ram_mb": self.total_ram_mb,
+                        "tabs_count": self.tabs.len(),
+                        "cdp_port": self.cdp_active_port,
+                        "mcp_port": self.agent_bridge_port,
+                        "headless": self.is_headless,
+                    })),
+                );
+            }
+            "tabs" => {
+                let action = params
+                    .get("action")
+                    .and_then(|a| a.as_str())
+                    .unwrap_or("list");
+                match action {
+                    "switch" => {
+                        if let Some(tid) = params.get("tab_id").and_then(|v| v.as_u64()) {
+                            self.switch_tab(tid);
+                        }
+                    }
+                    "close" => {
+                        if let Some(tid) = params.get("tab_id").and_then(|v| v.as_u64()) {
+                            self.close_tab(tid);
+                        }
+                    }
+                    _ => {}
+                }
+                let list: Vec<Value> = self
+                    .tabs
+                    .iter()
+                    .map(|t| {
+                        json!({
+                            "id": t.id,
+                            "active": t.id == self.active_tab_id,
+                            "title": t.title,
+                            "url": t.url,
+                            "is_private": t.is_private,
+                            "is_tor": t.is_tor,
+                            "is_hibernated": t.is_hibernated,
+                            "is_loading": t.is_loading,
+                        })
+                    })
+                    .collect();
+                self.send_agent_reply(rid, Ok(json!({ "active_tab_id": self.active_tab_id, "tabs": list })));
+            }
+            "navigate" => {
+                let url = params
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if url.is_empty() {
+                    self.send_agent_reply(rid, Err("Parâmetro 'url' é obrigatório.".into()));
+                    return;
+                }
+                let new_tab = params.get("new_tab").and_then(|v| v.as_bool()).unwrap_or(false);
+                let private = params.get("private").and_then(|v| v.as_bool()).unwrap_or(false);
+                let tor = params.get("tor").and_then(|v| v.as_bool()).unwrap_or(false)
+                    || security::is_onion_url(&url);
+                let wait_ms = params
+                    .get("wait_ms")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(3000)
+                    .min(15000);
+
+                let tid = if new_tab {
+                    self.new_tab(&url, private || tor, tor, true)
+                } else {
+                    let aid = self.active_tab_id;
+                    self.navigate_tab(aid, &url);
+                    aid
+                };
+
+                if wait_ms == 0 || url.starts_with("obstruct://") {
+                    let info = self.tab_summary_json(tid);
+                    self.send_agent_reply(rid, Ok(info));
+                } else {
+                    let deadline = Instant::now() + Duration::from_millis(wait_ms);
+                    self.agent_wait_navs.push((rid, tid, deadline));
+                    let wake_proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(wait_ms + 40));
+                        let _ = wake_proxy.send_event(BrowserEvent::Tick);
+                    });
+                }
+            }
+            "screenshot" => {
+                let custom = params.get("path").and_then(|v| v.as_str());
+                self.trigger_screenshot(Some(rid), custom);
+            }
+            "pdf" => {
+                let custom = params.get("path").and_then(|v| v.as_str());
+                self.trigger_export_pdf(Some(rid), custom);
+            }
+            "extract" => {
+                let fmt = params
+                    .get("format")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("text");
+                let max_chars = params
+                    .get("max_chars")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(16000)
+                    .clamp(256, 200_000);
+                let fmt_json = serde_json::to_string(fmt).unwrap_or_else(|_| "\"text\"".into());
+                let js = format!(
+                    "(function(){{ var fmt={fmt_json}; var max={max_chars}; var base={{title:document.title,url:location.href}}; if(fmt==='links'){{ base.links=Array.from(document.querySelectorAll('a[href]')).slice(0,250).map(function(a){{return {{text:(a.innerText||'').trim().slice(0,120),href:a.href}};}}); }} else if(fmt==='meta'){{ base.meta=Array.from(document.querySelectorAll('meta')).map(function(m){{return {{name:m.getAttribute('name')||m.getAttribute('property')||'',content:(m.getAttribute('content')||'').slice(0,300)}};}}).filter(function(x){{return x.name&&x.content;}}); }} else if(fmt==='html'){{ base.html=(document.documentElement?document.documentElement.outerHTML:'').slice(0,max); }} else {{ base.text=(document.body?document.body.innerText:'').replace(/\\n{{3,}}/g,'\\n\\n').trim().slice(0,max); }} return base; }})()"
+                );
+                self.eval_active_web_tab(rid, &js);
+            }
+            "eval" => {
+                let script = params.get("script").and_then(|v| v.as_str()).unwrap_or("");
+                if script.trim().is_empty() {
+                    self.send_agent_reply(rid, Err("Parâmetro 'script' é obrigatório.".into()));
+                    return;
+                }
+                let script_json = serde_json::to_string(script).unwrap_or_else(|_| "\"\"".into());
+                let js = format!(
+                    "(function(){{ try {{ var __r = eval({script_json}); return {{ ok: true, value: __r === undefined ? null : __r }}; }} catch(e) {{ return {{ ok: false, error: String(e) }}; }} }})()"
+                );
+                self.eval_active_web_tab(rid, &js);
+            }
+            "click" => {
+                let sel = params
+                    .get("selector")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if sel.trim().is_empty() {
+                    self.send_agent_reply(rid, Err("Parâmetro 'selector' é obrigatório.".into()));
+                    return;
+                }
+                let sel_json = serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".into());
+                let js = format!(
+                    "(function(){{ var el=document.querySelector({sel_json}); if(!el) return {{clicked:false,error:'Elemento não encontrado'}}; el.scrollIntoView({{block:'center',inline:'nearest'}}); el.click(); return {{clicked:true,tag:el.tagName,text:(el.innerText||el.value||'').trim().slice(0,120)}}; }})()"
+                );
+                self.eval_active_web_tab(rid, &js);
+            }
+            "type" => {
+                let sel = params
+                    .get("selector")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let text = params.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                let submit = params.get("submit").and_then(|v| v.as_bool()).unwrap_or(false);
+                if sel.trim().is_empty() {
+                    self.send_agent_reply(rid, Err("Parâmetro 'selector' é obrigatório.".into()));
+                    return;
+                }
+                let sel_json = serde_json::to_string(sel).unwrap_or_else(|_| "\"\"".into());
+                let text_json = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+                let js = format!(
+                    "(function(){{ var el=document.querySelector({sel_json}); if(!el) return {{typed:false,error:'Campo não encontrado'}}; el.focus(); var proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype; var setter=Object.getOwnPropertyDescriptor(proto,'value'); if(setter&&setter.set) setter.set.call(el,{text_json}); else el.value={text_json}; el.dispatchEvent(new Event('input',{{bubbles:true}})); el.dispatchEvent(new Event('change',{{bubbles:true}})); if({submit}){{ if(el.form&&el.form.requestSubmit) el.form.requestSubmit(); else if(el.form) el.form.submit(); else el.dispatchEvent(new KeyboardEvent('keydown',{{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}})); }} return {{typed:true,tag:el.tagName,submitted:{submit}}}; }})()"
+                );
+                self.eval_active_web_tab(rid, &js);
+            }
+            other => {
+                self.send_agent_reply(rid, Err(format!("Método desconhecido: {other}")));
+            }
+        }
+    }
+
+    fn tab_summary_json(&self, tid: u64) -> Value {
+        if let Some(t) = self.tabs.iter().find(|t| t.id == tid) {
+            json!({
+                "tab_id": t.id,
+                "title": t.title,
+                "url": t.url,
+                "is_loading": t.is_loading,
+                "is_private": t.is_private,
+                "is_tor": t.is_tor,
+            })
+        } else {
+            json!({ "tab_id": tid })
+        }
+    }
+
+    fn eval_active_web_tab(&self, request_id: u64, js: &str) {
+        let Some(tab) = self.active_tab() else {
+            self.send_agent_reply(request_id, Err("Nenhuma aba ativa.".into()));
+            return;
+        };
+        if tab.url.starts_with("obstruct://") {
+            self.send_agent_reply(
+                request_id,
+                Err("Aba ativa está em página interna (obstruct://). Use browser_navigate para abrir um site primeiro.".into()),
+            );
+            return;
+        }
+        let Some(wv) = tab.webview.as_ref() else {
+            self.send_agent_reply(
+                request_id,
+                Err("WebView da aba ainda está hibernada ou carregando.".into()),
+            );
+            return;
+        };
+        webview_ext::eval_webview_json(wv, js, request_id, self.proxy.clone());
+    }
+
+    fn flush_expired_agent_navs(&mut self) {
+        if self.agent_wait_navs.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut remaining = Vec::new();
+        let mut ready = Vec::new();
+        for (rid, tid, deadline) in self.agent_wait_navs.drain(..) {
+            if now >= deadline {
+                ready.push((rid, tid));
+            } else {
+                remaining.push((rid, tid, deadline));
+            }
+        }
+        self.agent_wait_navs = remaining;
+        for (rid, tid) in ready {
+            let info = self.tab_summary_json(tid);
+            self.send_agent_reply(rid, Ok(info));
+        }
+    }
+
     fn handle_tick(&mut self) {
+        self.flush_expired_agent_navs();
         self.tick_count = self.tick_count.wrapping_add(1);
         if !self.is_minimized {
             self.ram_mb = memory::measure_browser_tree_ram_mb();
@@ -2943,6 +3422,17 @@ impl BrowserApp {
                 if opening {
                     self.sync_extensions_shared();
                     self.popover_kind = PopoverKind::Extensions;
+                } else {
+                    self.close_floating_overlays();
+                }
+                self.sync_floating_overlays();
+                self.push_ui_state();
+            }
+            UiCommand::ToggleToolsPopover => {
+                let opening = self.popover_kind != PopoverKind::Tools;
+                self.drawer_open = false;
+                if opening {
+                    self.popover_kind = PopoverKind::Tools;
                 } else {
                     self.close_floating_overlays();
                 }
@@ -3313,6 +3803,32 @@ impl BrowserApp {
                     "extensions_allow_incognito" => {
                         s.extensions_allow_incognito = !s.extensions_allow_incognito;
                     }
+                    "cdp_enabled" => {
+                        s.cdp_enabled = !s.cdp_enabled;
+                        let msg = if s.cdp_enabled {
+                            format!(
+                                "CDP remoto (Puppeteer/Playwright) ativado na porta {} (será aplicado ao reiniciar o Obstruct).",
+                                s.cdp_port
+                            )
+                        } else {
+                            "CDP remoto desativado (aplicado na próxima inicialização).".to_string()
+                        };
+                        self.set_notice(msg);
+                    }
+                    "mcp_bridge_enabled" => {
+                        s.mcp_bridge_enabled = !s.mcp_bridge_enabled;
+                        if s.mcp_bridge_enabled {
+                            self.store.save();
+                            self.start_live_agent_bridge();
+                            if let Some(p) = self.agent_bridge_port {
+                                self.set_notice(format!("Bridge MCP local ativa em 127.0.0.1:{p}."));
+                            }
+                        } else {
+                            self.set_notice(
+                                "Bridge MCP automática desativada para futuras sessões.".to_string(),
+                            );
+                        }
+                    }
                     _ => {}
                 }
                 self.store.save();
@@ -3471,6 +3987,16 @@ impl BrowserApp {
                     "sidebar_position" => {
                         if let Ok(sp) = serde_json::from_value::<SidebarPosition>(value) {
                             self.store.settings.sidebar_position = sp;
+                        }
+                    }
+                    "cdp_port" => {
+                        if let Some(p) = value.as_u64() {
+                            self.store.settings.cdp_port = (p.clamp(1024, 65535)) as u16;
+                        }
+                    }
+                    "mcp_bridge_port" => {
+                        if let Some(p) = value.as_u64() {
+                            self.store.settings.mcp_bridge_port = (p.clamp(1024, 65535)) as u16;
                         }
                     }
                     _ => {}
@@ -3854,6 +4380,78 @@ impl BrowserApp {
                     self.push_ui_state();
                 }
             }
+            UiCommand::TakeScreenshot => {
+                self.trigger_screenshot(None, None);
+            }
+            UiCommand::ExportPdf => {
+                self.trigger_export_pdf(None, None);
+            }
+            UiCommand::ToggleScreenRecord => {
+                self.trigger_toggle_screen_record();
+            }
+            UiCommand::SaveRecordingStart { filename } => {
+                let clean_base = filename
+                    .trim_end_matches(".webm")
+                    .replace(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_', "-");
+                let prefix = if clean_base.is_empty() {
+                    "Obstruct-Gravacao"
+                } else {
+                    clean_base.as_str()
+                };
+                let dest = self.resolve_capture_dest(prefix, "webm", None);
+                if let Ok(file) = std::fs::File::create(&dest) {
+                    self.recording_file = Some(file);
+                    self.recording_path = Some(dest);
+                    self.recording_active = true;
+                    self.set_notice("Gravação de tela iniciada.".to_string());
+                } else {
+                    self.recording_active = false;
+                    self.set_notice("Não foi possível criar arquivo de gravação WebM.".to_string());
+                }
+                self.push_ui_state();
+            }
+            UiCommand::SaveRecordingChunk { data_b64 } => {
+                if let Some(file) = self.recording_file.as_mut() {
+                    let bytes = decode_base64_bytes(&data_b64);
+                    if !bytes.is_empty() {
+                        let _ = file.write_all(&bytes);
+                    }
+                }
+            }
+            UiCommand::SaveRecordingFinish => {
+                if let Some(mut file) = self.recording_file.take() {
+                    let _ = file.flush();
+                }
+                self.recording_active = false;
+                if let Some(path) = self.recording_path.take() {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("gravacao.webm")
+                        .to_string();
+                    self.record_saved_capture(&path, "Gravação concluída");
+                    self.set_notice(format!("Gravação salva em Downloads: {name}"));
+                }
+                self.push_ui_state();
+            }
+            UiCommand::SetRecordingState { active } => {
+                if !active && self.recording_file.is_some() {
+                    if let Some(mut file) = self.recording_file.take() {
+                        let _ = file.flush();
+                    }
+                    self.recording_path = None;
+                }
+                self.recording_active = active;
+                self.push_ui_state();
+            }
+            UiCommand::CopyText { text, notice } => {
+                if webview_ext::copy_text_to_clipboard(&text) {
+                    self.set_notice(
+                        notice.unwrap_or_else(|| "Copiado para a área de transferência.".into()),
+                    );
+                    self.push_ui_state();
+                }
+            }
         }
     }
 
@@ -3952,6 +4550,15 @@ impl BrowserApp {
                     wv.open_devtools();
                 }
             }
+            ShortcutAction::TakeScreenshot => {
+                self.trigger_screenshot(None, None);
+            }
+            ShortcutAction::ExportPdf => {
+                self.trigger_export_pdf(None, None);
+            }
+            ShortcutAction::ToggleScreenRecord => {
+                self.trigger_toggle_screen_record();
+            }
         }
     }
 
@@ -4027,6 +4634,24 @@ impl BrowserApp {
                 }
                 if let Some((t, u)) = record_hist {
                     self.store.add_history(&t, &u);
+                }
+                if !self.agent_wait_navs.is_empty() {
+                    let mut remaining = Vec::new();
+                    let mut ready_rids = Vec::new();
+                    for (rid, tid, deadline) in self.agent_wait_navs.drain(..) {
+                        if tid == tab_id {
+                            ready_rids.push(rid);
+                        } else {
+                            remaining.push((rid, tid, deadline));
+                        }
+                    }
+                    self.agent_wait_navs = remaining;
+                    if !ready_rids.is_empty() {
+                        let summary = self.tab_summary_json(tab_id);
+                        for rid in ready_rids {
+                            self.send_agent_reply(rid, Ok(summary.clone()));
+                        }
+                    }
                 }
                 self.sync_policies();
                 self.push_ui_state();
@@ -4602,6 +5227,58 @@ impl BrowserApp {
                 }
                 self.push_ui_state();
             }
+            BrowserEvent::CaptureCompleted {
+                tab_id,
+                kind,
+                path,
+                success,
+                error,
+                request_id,
+            } => {
+                if success {
+                    let p = PathBuf::from(&path);
+                    let label = if kind == "pdf" {
+                        "PDF gerado"
+                    } else {
+                        "Captura salva"
+                    };
+                    self.record_saved_capture(&p, label);
+                    let fname = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&path)
+                        .to_string();
+                    self.set_notice(format!("{label}: {fname}"));
+                    if let Some(rid) = request_id {
+                        self.send_agent_reply(
+                            rid,
+                            Ok(json!({ "ok": true, "tab_id": tab_id, "kind": kind, "path": path })),
+                        );
+                    }
+                } else {
+                    let err_msg = error.unwrap_or_else(|| "Falha desconhecida".into());
+                    self.set_notice(format!("Falha ao gerar {kind}: {err_msg}"));
+                    if let Some(rid) = request_id {
+                        self.send_agent_reply(rid, Err(err_msg));
+                    }
+                }
+                self.push_ui_state();
+            }
+            BrowserEvent::AgentEvalCompleted { request_id, result } => {
+                match result {
+                    Ok(raw) => {
+                        let parsed = serde_json::from_str::<Value>(&raw)
+                            .unwrap_or_else(|_| Value::String(raw));
+                        self.send_agent_reply(request_id, Ok(parsed));
+                    }
+                    Err(e) => {
+                        self.send_agent_reply(request_id, Err(e));
+                    }
+                }
+            }
+            BrowserEvent::AgentCommand(inv) => {
+                self.handle_agent_command(inv);
+            }
             BrowserEvent::Tick => {
                 if self.smoke_test {
                     eprintln!(
@@ -4690,7 +5367,35 @@ fn hash_u64(s: &str) -> u64 {
 }
 
 fn main() -> wry::Result<()> {
+    if std::env::args().any(|a| a == "--mcp") {
+        let mut attach_port: Option<u16> = None;
+        let mut attach_token = String::new();
+        let mut headless = true;
+        let mut cdp_port: Option<u16> = None;
+        let mut it = std::env::args().skip(1);
+        while let Some(arg) = it.next() {
+            if let Some(v) = arg.strip_prefix("--attach-port=") {
+                attach_port = v.parse().ok();
+            } else if let Some(v) = arg.strip_prefix("--attach-token=") {
+                attach_token = v.to_string();
+            } else if let Some(v) = arg.strip_prefix("--cdp-port=") {
+                cdp_port = v.parse().ok();
+            } else if arg == "--cdp-port" {
+                cdp_port = it.next().and_then(|v| v.parse().ok());
+            } else if arg == "--no-headless" {
+                headless = false;
+            }
+        }
+        let code = mcp::run_mcp_stdio_server(attach_port, attach_token, headless, cdp_port);
+        std::process::exit(code);
+    }
+
     let smoke_test = std::env::args().any(|a| a == "--smoke-test");
+    let headless = std::env::args().any(|a| a == "--headless");
+    let mut cdp_port_cli: Option<u16> = None;
+    let mut agent_port_cli: Option<u16> = None;
+    let mut agent_token_cli = String::new();
+    let mut start_url_cli: Option<String> = None;
     let mut detached_url: Option<String> = None;
     let mut detached_private = false;
     let mut detached_tor = false;
@@ -4702,6 +5407,18 @@ fn main() -> wry::Result<()> {
                 "--detached-url" => detached_url = it.next(),
                 "--private" => detached_private = true,
                 "--tor" => detached_tor = true,
+                "--smoke-test" | "--headless" => {}
+                "--cdp-port" => {
+                    cdp_port_cli = it.next().and_then(|v| v.parse().ok());
+                }
+                "--agent-port" => {
+                    agent_port_cli = it.next().and_then(|v| v.parse().ok());
+                }
+                "--agent-token" => {
+                    if let Some(v) = it.next() {
+                        agent_token_cli = v;
+                    }
+                }
                 "--pos" => {
                     if let Some(v) = it.next() {
                         if let Some((xs, ys)) = v.split_once(',') {
@@ -4711,7 +5428,17 @@ fn main() -> wry::Result<()> {
                         }
                     }
                 }
-                _ => {}
+                other => {
+                    if let Some(v) = other.strip_prefix("--cdp-port=") {
+                        cdp_port_cli = v.parse().ok();
+                    } else if let Some(v) = other.strip_prefix("--agent-port=") {
+                        agent_port_cli = v.parse().ok();
+                    } else if let Some(v) = other.strip_prefix("--agent-token=") {
+                        agent_token_cli = v.to_string();
+                    } else if !other.starts_with('-') && start_url_cli.is_none() {
+                        start_url_cli = Some(other.to_string());
+                    }
+                }
             }
         }
     }
@@ -4755,6 +5482,7 @@ fn main() -> wry::Result<()> {
         .with_title("Obstruct")
         .with_decorations(false)
         .with_resizable(true)
+        .with_visible(!headless)
         .with_inner_size(LogicalSize::new(1240, 820))
         .with_min_inner_size(LogicalSize::new(720, 520))
         .with_window_icon(win_icon)
@@ -4811,6 +5539,14 @@ fn main() -> wry::Result<()> {
         size: WryPhysicalSize::new(phys_size.width.max(320), chrome_phys_h).into(),
     };
 
+    let effective_cdp_port = cdp_port_cli.or_else(|| {
+        if store.settings.cdp_enabled {
+            Some(store.settings.cdp_port)
+        } else {
+            None
+        }
+    });
+
     #[cfg(target_os = "windows")]
     let chrome_webview = {
         let wry_theme = if store.settings.theme == AppTheme::Dark {
@@ -4828,6 +5564,11 @@ fn main() -> wry::Result<()> {
         if store.settings.caret_browsing {
             browser_args.push_str(" --enable-caret-browsing");
         }
+        if let Some(cp) = effective_cdp_port {
+            browser_args.push_str(&format!(
+                " --remote-debugging-port={cp} --remote-allow-origins=*"
+            ));
+        }
         WebViewBuilder::new_with_web_context(&mut shell_ctx)
             .with_additional_browser_args(&browser_args)
             .with_browser_extensions_enabled(true)
@@ -4841,6 +5582,13 @@ fn main() -> wry::Result<()> {
             })
             .with_navigation_handler(|uri| {
                 uri.starts_with("https://obstruct.") || uri.starts_with("obstruct://")
+            })
+            .with_permission_handler(|kind| {
+                if matches!(kind, PermissionKind::DisplayCapture | PermissionKind::Microphone) {
+                    PermissionResponse::Allow
+                } else {
+                    PermissionResponse::Deny
+                }
             })
             .with_ipc_handler(move |req| {
                 let uri = req.uri().to_string();
@@ -4981,6 +5729,22 @@ fn main() -> wry::Result<()> {
     let mut initial_downloads = store.downloads.clone();
     state::sync_downloads_disk_state(&mut initial_downloads);
 
+    let (agent_replies, agent_bridge_port, agent_bridge_token) = if let Some(req_port) = agent_port_cli
+        .or_else(|| if store.settings.mcp_bridge_enabled { Some(store.settings.mcp_bridge_port) } else { None })
+    {
+        let tok = if agent_token_cli.is_empty() {
+            mcp::generate_ephemeral_token()
+        } else {
+            agent_token_cli
+        };
+        match mcp::start_agent_bridge(req_port, tok.clone(), proxy.clone()) {
+            Ok(h) => (Some(h.replies), Some(h.port), h.token),
+            Err(_) => (None, None, String::new()),
+        }
+    } else {
+        (None, None, String::new())
+    };
+
     let mut app = BrowserApp {
         window,
         #[cfg(target_os = "windows")]
@@ -5045,6 +5809,7 @@ fn main() -> wry::Result<()> {
         chrome_ready: false,
         internal_ready: false,
         smoke_test,
+        is_headless: headless,
         is_minimized: false,
         web_fullscreen: false,
         ui_dirty: false,
@@ -5055,6 +5820,14 @@ fn main() -> wry::Result<()> {
         last_popover_hash: 0,
         speed_test: SpeedTestState::default(),
         update_state: UpdateState::default(),
+        cdp_active_port: effective_cdp_port,
+        recording_active: false,
+        recording_path: None,
+        recording_file: None,
+        agent_replies,
+        agent_bridge_port,
+        agent_bridge_token,
+        agent_wait_navs: Vec::new(),
         shield_policy,
         nav_policy,
         perm_policy,
@@ -5075,6 +5848,8 @@ fn main() -> wry::Result<()> {
             app.show_active_surface();
             app.push_ui_state();
         }
+    } else if let Some(start_u) = start_url_cli {
+        app.navigate_tab(1, &start_u);
     } else {
         app.show_active_surface();
         app.push_ui_state();

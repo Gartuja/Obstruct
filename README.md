@@ -14,13 +14,18 @@
 ## Principais Recursos
 
 ### Privacidade e Segurança (Escudos Obstruct)
-- **Escudos configuráveis**: bloqueio nativo de rastreadores, anúncios da web e do YouTube.
+- **Escudos configuráveis (+8.900 domínios rastreadores)**: bloqueio nativo de rastreadores, telemetria e anúncios da web e do YouTube sem depender de extensões externas.
 - **Anti-Social Embeds & Filtros Customizados**
 - **HTTPS Obrigatório e De-AMP**
-- **Proteção contra Fingerprinting, WebRTC e Cabeçalhos**: mitigação para canvas, WebGL, áudio, preferência de idioma, bloqueio de `RTCPeerConnection` no JavaScript/WebKit, remoção de `Referer` cross-site, cabeçalhos `X-Forwarded-For`/Client Hints e auditoria `<a ping>`.
+- **Proteção contra Fingerprinting, WebRTC e Cabeçalhos**: mitigação avançada para Canvas, WebGL, `AudioContext`, `navigator.mediaDevices.enumerateDevices()`, `speechSynthesis.getVoices()`, `navigator.getBattery()`, idioma, bloqueio de `RTCPeerConnection` no JavaScript/WebKit, remoção de `Referer` cross-site, cabeçalhos `X-Forwarded-For`/Client Hints e auditoria `<a ping>` (com preservação de fluxos de desafio Cloudflare).
 - **Bloqueio ao Windows Recall**
 - **Proteção de Navegação e Downloads**: detecção de domínios internacionais suspeitos (Punycode), bloqueio de esquemas externos silenciosos, confirmação para pop-ups e bloqueio preventivo de arquivos executáveis potencialmente perigosos.
 - **Guia Anônima e Ocultação de IP via Tor / SOCKS5 (fail-closed)**: abas Tor dedicadas ou modo global de ocultação de IP em todas as abas via SOCKS5, bloqueando conexões diretas caso o proxy Tor esteja indisponível.
+
+### Captura, Automação IA, CDP & MCP
+- **Captura Nativa**: screenshot em PNG (`Ctrl+Shift+S`), exportação vetorial em PDF (`Ctrl+Shift+P`) e gravação de tela/aba em WebM (`Ctrl+Shift+R`) diretamente pela barra de ferramentas, salvando em Downloads.
+- **Puppeteer & Playwright (CDP)**: suporte nativo ao Chrome DevTools Protocol (`--cdp-port=9222` ou toggle em *Configurações → Automação IA, MCP e Captura*).
+- **Servidor MCP Standalone (`--mcp`) & Modo Headless (`--headless`)**: o próprio binário atua como servidor JSON-RPC 2.0 via stdio com 9 ferramentas (`browser_navigate`, `browser_tabs`, `browser_extract`, `browser_eval`, `browser_click`, `browser_type`, `browser_screenshot`, `browser_pdf`, `browser_shield_stats`), permitindo conectar agentes de IA diretamente ao navegador.
 
 ## Atalhos de Teclado
 
@@ -39,6 +44,9 @@
 | `Ctrl+H` | Abrir Histórico |
 | `Ctrl+,` | Abrir Configurações |
 | `Ctrl+Shift+E` | Hibernar abas inativas (*Modo Eco*) |
+| `Ctrl+Shift+S` | Capturar tela (PNG) |
+| `Ctrl+Shift+P` | Exportar página como PDF |
+| `Ctrl+Shift+R` | Gravar / parar gravação de tela (WebM) |
 | `F7` | Alternar navegação com cursor de texto |
 | `F11` | Alternar tela cheia |
 | `F12` | Abrir DevTools |
