@@ -2134,10 +2134,13 @@ mod platform {
         proxy: EventLoopProxy<BrowserEvent>,
         request_id: Option<u64>,
     ) {
+        use gtk::prelude::WidgetExt;
         if let Some(parent) = dest.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
         let wk = webview.webview();
+        let w = wk.allocated_width().max(1);
+        let h = wk.allocated_height().max(1);
         let dest_c = dest.clone();
         wk.snapshot(
             webkit2gtk::SnapshotRegion::Visible,
@@ -2145,11 +2148,10 @@ mod platform {
             None::<&webkit2gtk::gio::Cancellable>,
             move |res| {
                 let outcome = match res {
-                    Ok(surface) => std::fs::File::create(&dest_c)
-                        .map_err(|e| format!("Arquivo PNG: {e}"))
-                        .and_then(|mut file| {
-                            surface
-                                .write_to_png(&mut file)
+                    Ok(surface) => gdk::pixbuf_get_from_surface(&surface, 0, 0, w, h)
+                        .ok_or_else(|| "Falha ao converter superfície WebKit para imagem".to_string())
+                        .and_then(|pb| {
+                            pb.savev(&dest_c, "png", &[])
                                 .map_err(|e| format!("PNG write: {e}"))
                         }),
                     Err(e) => Err(format!("Snapshot WebKit: {e}")),
@@ -2173,6 +2175,7 @@ mod platform {
         proxy: EventLoopProxy<BrowserEvent>,
         request_id: Option<u64>,
     ) {
+        use webkit2gtk::PrintOperationExt;
         if let Some(parent) = dest.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
